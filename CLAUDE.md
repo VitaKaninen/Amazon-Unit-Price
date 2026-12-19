@@ -3,7 +3,7 @@
 Userscript (LibreWolf + Violentmonkey) on amazon.com. User's goal: find the cheapest product per ounce across ~10
 search-result pages. Dormant until the menu item "Show pricing window" opens a popup window (a real window, so it
 can sit outside the browser and resize natively). The window starts **paused**; Start/Pause controls collecting.
-Table: ✕, 🖼, title, price, size, $/oz, Amazon's unit text, results page. Title filter (words required, `-word` excluded),
+Table: ✕, 🖼, title, price, size, $/oz, Amazon's unit text, Opt (other options), results page. Title filter (words required, `-word` excluded),
 sortable columns, ✕ removes a listing for good (until Clear). Closing the window stops collecting; data is kept
 for that tab.
 
@@ -55,22 +55,24 @@ page before committing). Serve the folder, open it, then in the page: fetch the 
   any frame-busting script can't navigate the window away; the mode persists as `ui.paneMode`. `@noframes` keeps
   the script out of that frame. Unverified on live Amazon: whether it allows framing (same origin, so likely).
   The product-page fetch is one per click, user-initiated, so it is not wired to us-log.
-- Product options (not built; user asked 2026-12-19, `tests/Gummi Bears*.htm`): every /dp/ page holds the whole
-  option list — `"dimensionValuesDisplayData" : {"<ASIN>":["<flavor>","<size>"],…}` (17 there), `variationValues`,
-  `dimensionToAsinMap`. Other options' prices are NOT in the page (`"slotsFetched":false`); the page's own price is
-  `twister-plus-price-data-price" value="36.67"` / `"desktop_buybox_group_1":[{"displayPrice":…,"priceAmount":…`.
-  So a price per option = one /dp/ fetch per option. Option size text ("80 Ounce (Pack of 4)") parses with `parseSize`.
-  Proven live (user ran a console loop, 2026-12-19): `fetch('/dp/'+asin+'?psc=1')` + those two regexes priced 14 of
-  17; the 3 nulls are unexplained (B0G2WSSHKG is the page's `deletedLandingAsinInfo`, likely unavailable).
-  Cheaper route (user's HAR, 2026-12-19): clicking an option calls `GET /gp/product/ajax/twisterDimensionSlotsDefault`
-  `?isDimensionSlotsAjax=1&vs=1&asinList=<ASIN>&asin=…&productTypeDefinition=<ptd>&productGroupId=<pgid>&parentAsin=…`
-  `&deviceType=web&showFancyPrice=false&twisterFlavor=twisterPlusDesktopConfigurator` (+ `X-Requested-With:
-  XMLHttpRequest`) → ~1.2 KB JSON `{"ASIN":…,"Value":{"content":{"twisterSlotJson":{"isAvailable":true,"price":36.67}}}}`.
-  `ptd`/`pgid`/`parentAsin` are in the page. `asinList` batches (user's console, 2026-12-19): 2 and 5 per call → all
-  priced; 17 in one call → none, so chunk by 5. Parse per `"ASIN"` segment (split on `(?="ASIN"\s*:)`) — a lazy
-  regex across segments can hand a slot-less ASIN the next one's price. No price ⇔ `isAvailable:false` (the 3
-  blanks); `isAvailable` can be absent on a priced, buyable option. Blocker extensions don't matter (same-origin).
-  The full switch is `/gp/twister/ajaxv2` (367 KB, `&&&`-separated chunks) — not needed.
+- Options (user, v0.12.0): "Opt" column = `?` until the listing's product page is read (click, or 🖼 — `loadProduct`
+  reads pictures and options from one fetch); then the count of *other* options, names in the tooltip. Click → pane
+  "☰ Options": every option with price/size/$/oz/stock; "Add all" (priced, not in list, not removed) and "Add cheaper"
+  = cheaper per oz **than the listing it came from** (user's choice, not the best in the table). Counts load only on
+  click (user's choice: no background fetching of product pages). Added rows carry `of`/`ofTitle`; Pg shows the
+  parent's page + `⤷`; 🖼 on them jumps to the parent card and blinks the option row. `data.opts[asin]` persists
+  `{parent, ptd, pgid, list:[{asin,label}]}`.
+  - Option list: `"dimensionValuesDisplayData" : {"<ASIN>":["<flavor>","<size>"],…}` in every /dp/ page (Gummi
+    Bears: 17). Label without a size (flavor-only) → size from the parent title (`buildOption`).
+  - Prices (user's HAR + console, 2026-12-19): `GET /gp/product/ajax/twisterDimensionSlotsDefault?isDimensionSlotsAjax=1
+    &vs=1&asinList=A,B,…&asin=A&productTypeDefinition=<ptd>&productGroupId=<pgid>&parentAsin=…&deviceType=web
+    &showFancyPrice=false&twisterFlavor=twisterPlusDesktopConfigurator` + `X-Requested-With: XMLHttpRequest` →
+    `"twisterSlotJson":{"isAvailable":…,"price":…}` per ASIN. 5 per call priced all; 17 in one call → none
+    (`SLOT_CHUNK`). Split on `"ASIN"` segments — a lazy regex across segments gives a slot-less ASIN the next price.
+    No price ⇔ `isAvailable:false`; `isAvailable` can be absent on a buyable option. A /dp/ fetch per option also
+    works (`twister-plus-price-data-price" value=`), ~1000× the bytes.
+  - Mock: `AUP_TEST_SLOT_URL` → static `tests/slots/index.html` (answers every mock option whatever is asked).
+  - Option fetches are click-triggered (1 page + 1 small request per 5 options) and not wired to us-log.
 - Other tabs' keys are deleted when their state is >3 days old (checked on open); there is no tab-close event.
 
 ## Rules that prevent regressions

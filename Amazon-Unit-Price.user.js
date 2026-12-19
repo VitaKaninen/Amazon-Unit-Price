@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Amazon Unit Price
 // @namespace   https://github.com/VitaKaninen
-// @version     0.11.0
+// @version     0.12.0
 // @author      VitaKaninen
 // @description Pick "Show pricing window" from the userscript menu on Amazon: a popup table of search results with price per ounce; start/pause collecting, filter, sort, remove.
 // @match       https://www.amazon.com/*
@@ -224,8 +224,53 @@
     return larges.map((l, i) => ({ big: (pair && hires[i]) || l, small: l }));
   }
 
+  // Product page HTML -> {parent, ptd, pgid, list: [{asin, label}]} from its twister data; list [] when no options.
+  function parseOptions(html) {
+    const g = k => (html.match(new RegExp('"' + k + '"\\s*:\\s*"([^"]*)"')) || [])[1] || '';
+    const out = { parent: g('parentAsin'), ptd: g('ptd'), pgid: g('pgid'), list: [] };
+    const i = html.indexOf('"dimensionValuesDisplayData"');
+    if (i < 0) return out;
+    const j = html.indexOf('{', i);
+    let d = 0, k = j, q = false;
+    for (; k < html.length; k++) {
+      const c = html[k];
+      if (q) { if (c === '\\') k++; else if (c === '"') q = false; }
+      else if (c === '"') q = true;
+      else if (c === '{') d++;
+      else if (c === '}' && --d === 0) break;
+    }
+    try {
+      const o = JSON.parse(html.slice(j, k + 1));
+      for (const a in o) if (ASIN_RE.test(a)) out.list.push({ asin: a, label: [].concat(o[a]).join(' / ') });
+    } catch (e) { /* malformed block: no options */ }
+    return out;
+  }
+
+  // twisterDimensionSlotsDefault response -> {asin: {price, avail}}; one "ASIN" segment per option.
+  function parseSlots(text) {
+    const out = {};
+    for (const seg of text.split(/(?="ASIN"\s*:)/)) {
+      const a = seg.match(/^"ASIN"\s*:\s*"(\w{10})"/), j = seg.match(/"twisterSlotJson"\s*:\s*(\{[^{}]*\})/);
+      if (!a || !j) continue;
+      try {
+        const s = JSON.parse(j[1]);
+        out[a[1]] = { price: typeof s.price === 'number' ? s.price : null, avail: s.isAvailable !== false };
+      } catch (e) { /* skip */ }
+    }
+    return out;
+  }
+
+  // Record for one option of a listing; size from the option label, else the listing's title (flavor-only options).
+  function buildOption(o, slot, parent) {
+    const sizeSrc = parseSize(o.label) ? o.label : o.label + ' — ' + parent.title;
+    const rec = buildItem(o.asin, sizeSrc, slot && slot.price != null ? '$' + slot.price : '', '', parent.page);
+    rec.title = o.label + ' — ' + parent.title;
+    rec.of = parent.asin; rec.ofTitle = parent.title; rec.img = '';
+    return rec;
+  }
+
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { parseSize, parseUnitPrice, parsePrice, buildItem, findCards, readPage, fullImg, parseGallery };
+    module.exports = { parseSize, parseUnitPrice, parsePrice, buildItem, findCards, readPage, fullImg, parseGallery, parseOptions, parseSlots, buildOption };
     return;
   }
 
@@ -236,6 +281,9 @@
   const K_UI = 'aup_ui';
   const kData = id => 'aup_d_' + id, kState = id => 'aup_s_' + id, kIn = id => 'aup_in_' + id, kHover = id => 'aup_h_' + id;
   const kGo = id => 'aup_go_' + id, kGot = id => 'aup_got_' + id;
+  const SLOT_URL = typeof AUP_TEST_SLOT_URL !== 'undefined' ? AUP_TEST_SLOT_URL : 'https://www.amazon.com/gp/product/ajax/twisterDimensionSlotsDefault';
+  const SLOT_CHUNK = 5;
+  const SLOT_GAP_MS = 400;
   const GO_WAIT_MS = 800;
   const BLINK_MS = 2400;
   const STALE_MS = 3 * 864e5;
@@ -245,7 +293,7 @@
   const loadUi = () => Object.assign({}, UI_DEFAULT, GM_getValue(K_UI, {}));
   const COLS = [
     ['x', ''], ['pic', ''], ['title', 'Item'], ['price', 'Price'], ['sizeOz', 'Size'],
-    ['perOz', '$/oz'], ['amzUnit', 'Amazon unit'], ['page', 'Pg'],
+    ['perOz', '$/oz'], ['amzUnit', 'Amazon unit'], ['opts', 'Opt'], ['page', 'Pg'],
   ];
 
   const el = (tag, props, kids) => {
@@ -412,6 +460,15 @@
     .aup-frame{flex:1;min-height:0;width:100%;border:0;background:#fff;display:none}
     .aup-page .aup-frame{display:block}
     .aup-page .aup-stage,.aup-page .aup-strip,.aup-page .aup-picinfo{display:none!important}
+    .aup-tab.on{background:#89b4fa;color:#1e1e2e}
+    .aup-opt{padding:0 6px;min-width:22px}
+    .aup-good{color:#a6e3a1}
+    .aup-optbox{display:none;flex:1;min-height:0;overflow:auto;flex-direction:column;padding:6px 8px;gap:6px}
+    .aup-optview .aup-optbox{display:flex}
+    .aup-optview .aup-stage,.aup-optview .aup-strip,.aup-optview .aup-picinfo{display:none!important}
+    .aup-optbar{display:flex;align-items:center;gap:8px}
+    .aup-optbar span{flex:1}
+    button:disabled{opacity:.45;cursor:default}
     .aup-strip{display:flex;gap:6px;padding:6px 8px;overflow-x:auto;background:#181825}
     .aup-strip img{height:48px;width:48px;object-fit:contain;background:#fff;border-radius:3px;cursor:pointer;opacity:.6;border:2px solid transparent}
     .aup-strip img.on{opacity:1;border-color:#89b4fa}
@@ -423,6 +480,7 @@
     window.stop();
     let ui = loadUi();
     const data = GM_getValue(kData(id), null) || { items: {}, removed: {} };
+    data.opts = data.opts || {};
     let running = false;
     const saveUi = () => GM_setValue(K_UI, ui);
     const saveData = () => GM_setValue(kData(id), data);
@@ -478,28 +536,57 @@
     document.addEventListener('keydown', e => {
       if (view) {
         if (e.key === 'Escape') closePics();
-        else if (e.key === 'ArrowLeft' && view.m !== 'page') view.set(view.i - 1);
-        else if (e.key === 'ArrowRight' && view.m !== 'page') view.set(view.i + 1);
+        else if (e.key === 'ArrowLeft' && view.m === 'pics') view.set(view.i - 1);
+        else if (e.key === 'ArrowRight' && view.m === 'pics') view.set(view.i + 1);
         else return;
         e.preventDefault();
       } else if (e.key === 'Escape' && menu) toggleMenu(false);
     });
 
     // ---- picture viewer + jump to the listing in the tab
-    const galleries = {};
-    let view = null, goTimer = 0, goTs = 0, blink = null;
+    const products = {}, slotCache = {};
+    let view = null, goTimer = 0, goTs = 0, goRow = '', blink = null;
 
-    // Fetches a listing's product page once and reads its picture list.
-    function loadGallery(asin) {
-      if (!galleries[asin]) galleries[asin] = fetch(DP_URL + asin, { credentials: 'include' })
+    // Fetches a listing's product page once: its pictures, and its option list (kept in data.opts).
+    function loadProduct(asin) {
+      if (!products[asin]) products[asin] = fetch(DP_URL + asin, { credentials: 'include' })
         .then(r => r.ok ? r.text() : Promise.reject(new Error('HTTP ' + r.status)))
-        .then(parseGallery)
-        .catch(e => { delete galleries[asin]; throw e; });
-      return galleries[asin];
+        .then(html => {
+          const opts = parseOptions(html);
+          data.opts[asin] = opts; saveData(); render();
+          return { pics: parseGallery(html), opts };
+        })
+        .catch(e => { delete products[asin]; throw e; });
+      return products[asin];
+    }
+
+    // Prices of all options of a listing, SLOT_CHUNK per request (Amazon returns nothing for 17 at once).
+    function loadSlots(asin, o) {
+      if (slotCache[asin]) return slotCache[asin];
+      return slotCache[asin] = (async () => {
+        const got = {}, asins = o.list.map(x => x.asin), enc = encodeURIComponent;
+        for (let s = 0; s < asins.length; s += SLOT_CHUNK) {
+          const list = asins.slice(s, s + SLOT_CHUNK);
+          const q = 'isDimensionSlotsAjax=1&vs=1&asinList=' + list.join(',') + '&asin=' + list[0]
+            + '&productTypeDefinition=' + enc(o.ptd) + '&productGroupId=' + enc(o.pgid) + '&parentAsin=' + enc(o.parent)
+            + '&deviceType=web&showFancyPrice=false&twisterFlavor=twisterPlusDesktopConfigurator';
+          const r = await fetch(SLOT_URL + '?' + q, { credentials: 'include', headers: { 'X-Requested-With': 'XMLHttpRequest' } });
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          Object.assign(got, parseSlots(await r.text()));
+          if (s + SLOT_CHUNK < asins.length) await new Promise(res => setTimeout(res, SLOT_GAP_MS));
+        }
+        return got;
+      })().catch(e => { delete slotCache[asin]; throw e; });
+    }
+
+    // Other options of a listing, or null when its product page has not been read.
+    function otherOpts(asin) {
+      const o = data.opts[asin];
+      return o ? o.list.filter(x => x.asin !== asin) : null;
     }
 
     // Overlay with the listing's pictures: search picture first, the product page's gallery when it arrives.
-    function showPics(it) {
+    function showPics(it, startMode) {
       closePics();
       const big = el('img', { class: 'aup-big', alt: it.title });
       const count = el('span', { class: 'aup-dim aup-picinfo' });
@@ -509,14 +596,20 @@
       const next = el('button', { class: 'aup-nav aup-next', text: '›', title: 'Next (→)', onclick: () => v.set(v.i + 1) });
       const stage = el('div', { class: 'aup-stage' }, [prev, big, next]);
       const frame = el('iframe', { class: 'aup-frame', sandbox: 'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox' });
-      const modeBtn = el('button', { onclick: () => v.mode(v.m === 'page' ? 'pics' : 'page') });
+      const optBox = el('div', { class: 'aup-optbox' });
+      const tabs = {
+        pics: el('button', { class: 'aup-tab', text: '🖼 Pictures', title: 'Pictures (← →)', onclick: () => v.mode('pics') }),
+        page: el('button', { class: 'aup-tab', text: '📄 Full listing', title: 'The whole product page', onclick: () => v.mode('page') }),
+        opts: el('button', { class: 'aup-tab', text: '☰ Options', title: "This listing's other sizes/flavors with prices", onclick: () => v.mode('opts') }),
+      };
+      if (it.of) tabs.opts.style.display = 'none';
       const box = el('div', { class: 'aup-view' }, [
         el('div', { class: 'aup-vhead' }, [
           el('a', { href: 'https://www.amazon.com/dp/' + it.asin, target: '_blank', rel: 'noopener', text: it.title, title: it.title }),
-          note, count, modeBtn,
+          note, count, tabs.pics, tabs.page, tabs.opts,
           el('button', { class: 'aup-close', text: '✕', title: 'Close (Esc)', onclick: () => closePics() }),
         ]),
-        stage, strip, frame,
+        stage, strip, frame, optBox,
       ]);
       stage.addEventListener('click', e => { if (e.target === stage) closePics(); });
       const v = view = { asin: it.asin, i: 0, pics: [], box };
@@ -539,20 +632,21 @@
         prev.style.display = next.style.display = pics.length > 1 ? '' : 'none';
         v.set(0);
       };
-      let fetched = false;
-      // Pictures view or the whole product page in a sandboxed frame (no top navigation); remembered in ui.paneMode.
+      let fetched = false, optsShown = false;
+      // Pictures, the whole product page in a sandboxed frame (no top navigation), or the options list; pics/page remembered.
       v.mode = m => {
-        v.m = ui.paneMode = m; saveUi();
-        const page = m === 'page';
-        modeBtn.textContent = page ? '🖼 Pictures' : '📄 Full listing';
-        modeBtn.title = page ? 'Show only the pictures (← →)' : 'Load the whole product page here';
-        box.classList.toggle('aup-page', page);
-        if (page && !frame.src) frame.src = DP_URL + it.asin;
-        if (!page && !fetched) { fetched = true; fetchPics(); }
+        v.m = m;
+        if (m !== 'opts') { ui.paneMode = m; saveUi(); }
+        box.classList.toggle('aup-page', m === 'page');
+        box.classList.toggle('aup-optview', m === 'opts');
+        for (const k in tabs) tabs[k].classList.toggle('on', k === m);
+        if (m === 'page' && !frame.src) frame.src = DP_URL + it.asin;
+        if (m === 'pics' && !fetched) { fetched = true; fetchPics(); }
+        if (m === 'opts' && !optsShown) { optsShown = true; showOptList(it, optBox, v); }
       };
       const fetchPics = () => {
         note.textContent = 'loading pictures…';
-        loadGallery(it.asin).then(pics => {
+        loadProduct(it.asin).then(({ pics }) => {
           if (view !== v) return;
           if (pics.length) { note.textContent = ''; v.load(pics); }
           else note.textContent = it.img ? 'only the search picture (product page had no gallery)' : 'no pictures found';
@@ -563,9 +657,69 @@
       };
       v.load(it.img ? [{ big: fullImg(it.img), small: it.img }] : []);
       document.body.insertBefore(box, document.querySelector('.aup-ver'));
-      v.mode(ui.paneMode === 'page' ? 'page' : 'pics');
+      v.mode(startMode || (ui.paneMode === 'page' ? 'page' : 'pics'));
       markShown();
       if (rowOf[it.asin]) rowOf[it.asin].scrollIntoView({ block: 'nearest' });
+    }
+
+    // Options view: every option with price, $/oz and stock; adds all, or only those cheaper than this listing.
+    async function showOptList(it, box, v) {
+      const msg = t => box.replaceChildren(el('div', { class: 'aup-dim', text: t }));
+      msg('loading options…');
+      let o = data.opts[it.asin];
+      try { if (!o) o = (await loadProduct(it.asin)).opts; } catch (e) { return msg('Could not read the product page (' + e.message + ').'); }
+      if (view !== v) return;
+      if (!o.list.some(x => x.asin !== it.asin)) return msg('This listing has no other options.');
+      msg('loading prices for ' + o.list.length + ' options…');
+      let slots;
+      try { slots = await loadSlots(it.asin, o); } catch (e) { slots = null; }
+      if (view !== v) return;
+      const draw = () => {
+        const recs = o.list.map(x => buildOption(x, slots && slots[x.asin], it));
+        recs.sort((a, b) => (a.perOz ?? 1e9) - (b.perOz ?? 1e9) || a.title.localeCompare(b.title));
+        const addable = r => r.asin !== it.asin && !data.items[r.asin] && !data.removed[r.asin] && r.price != null;
+        const cheaper = r => addable(r) && it.perOz != null && r.perOz != null && r.perOz < it.perOz;
+        const all = recs.filter(addable), cheap = recs.filter(cheaper);
+        const add = list => {
+          for (const r of list) { r.seen = Date.now(); data.items[r.asin] = r; }
+          saveData(); render(); draw();
+        };
+        const rows = recs.map(r => {
+          const sl = slots && slots[r.asin];
+          const state = r.asin === it.asin ? ['this listing', 'aup-dim']
+            : data.items[r.asin] ? ['in list', 'aup-dim']
+            : data.removed[r.asin] ? ['removed', 'aup-dim']
+            : !slots ? ['price unavailable', 'aup-dim']
+            : !sl ? ['no price', 'aup-dim']
+            : !sl.avail || r.price == null ? ['out of stock', 'aup-dim']
+            : cheaper(r) ? ['cheaper', 'aup-good'] : ['', ''];
+          return el('tr', {}, [
+            el('td', { text: r.title.split(' — ')[0] }),
+            el('td', { class: 'n', text: money(r.price, 2) }),
+            el('td', { class: 'n', text: r.size }),
+            el('td', { class: 'n', text: r.perOz != null ? money(r.perOz, 3) + (r.kind === 'vol' ? ' fl' : '') : '' }),
+            el('td', { class: state[1], text: state[0] }),
+          ]);
+        });
+        const noBase = it.perOz == null;
+        const btn = (text, list, title) => {
+          const b = el('button', { text, title, onclick: () => add(list) });
+          b.disabled = !list.length;
+          return b;
+        };
+        box.replaceChildren(
+          el('div', { class: 'aup-optbar' }, [
+            el('span', { class: 'aup-dim', text: (o.list.length - 1) + ' other options' + (slots ? '' : ' — prices could not be loaded') }),
+            btn('Add all (' + all.length + ')', all, 'Add every priced option not already in the list'),
+            btn('Add cheaper (' + cheap.length + ')', cheap, noBase ? 'This listing has no $/oz to compare with' : 'Add options cheaper per oz than this listing (' + money(it.perOz, 3) + ')'),
+          ]),
+          el('table', {}, [
+            el('thead', {}, [el('tr', {}, ['Option', 'Price', 'Size', '$/oz', ''].map(t => el('th', { text: t })))]),
+            el('tbody', {}, rows),
+          ]),
+        );
+      };
+      draw();
     }
 
     function closePics() {
@@ -579,16 +733,16 @@
     }
 
     // Asks the tab to scroll to the listing; no "found" answer in GO_WAIT_MS -> blink its page number.
-    function jumpTo(asin) {
-      goTs = Date.now();
+    function jumpTo(asin, row) {
+      goTs = Date.now(); goRow = row || asin;
       GM_setValue(kGo(id), { asin, ts: goTs });
       clearTimeout(goTimer);
-      goTimer = setTimeout(() => blinkPage(asin), GO_WAIT_MS);
+      goTimer = setTimeout(() => blinkPage(goRow), GO_WAIT_MS);
     }
     GM_addValueChangeListener(kGot(id), (k, o, v, remote) => {
       if (!remote || !v || v.ts !== goTs) return;
       clearTimeout(goTimer);
-      if (!v.found) blinkPage(v.asin);
+      if (!v.found) blinkPage(goRow);
     });
 
     function blinkPage(asin) {
@@ -602,7 +756,7 @@
       if (!r || !r.isConnected) return;
       const age = Date.now() - blink.t;
       if (age > BLINK_MS) { blink = null; return; }
-      const td = r.lastElementChild;
+      const td = r.querySelector('.aup-pg');
       td.classList.remove('aup-blink');
       void td.offsetWidth;
       td.style.animationDelay = -age + 'ms';
@@ -655,7 +809,7 @@
 
     function clearAll() {
       if (!confirm('Forget all collected listings (and the ones you removed) for this tab?')) return;
-      data.items = {}; data.removed = {};
+      data.items = {}; data.removed = {}; data.opts = {};
       saveData(); render();
     }
 
@@ -683,6 +837,19 @@
 
     const money = (v, d) => v == null ? '' : '$' + v.toFixed(d);
 
+    // Opt cell: ? (click to read the product page), – (none), or the number of other options (click: options view).
+    function optCell(it) {
+      if (it.of) return el('td');
+      const others = otherOpts(it.asin);
+      if (!others) return el('td', { class: 'n' }, [el('button', { class: 'aup-opt', text: '?', title: "Count this listing's other options (reads its product page)", onclick: e => {
+        const b = e.currentTarget; b.textContent = '…';
+        loadProduct(it.asin).catch(err => { b.textContent = '!'; b.title = 'Product page: ' + err.message; });
+      } })]);
+      if (!others.length) return el('td', { class: 'n aup-dim', text: '–', title: 'No other options' });
+      return el('td', { class: 'n' }, [el('button', { class: 'aup-opt', text: String(others.length),
+        title: others.map(x => x.label).join('\n') + '\n\nClick: prices, add all or only cheaper', onclick: () => showPics(it, 'opts') })]);
+    }
+
     // Redraws header state and table rows.
     function render() {
       runBtn.textContent = running ? '⏸ Pause' : '▶ Start';
@@ -694,8 +861,9 @@
       status.textContent = (running ? 'Collecting' : 'Paused') + ' · ' + matching + ' / ' + all.length;
       document.title = 'Unit price — ' + (running ? 'collecting' : 'paused') + ' (' + all.length + ')';
       const k = ui.sortKey, dir = ui.sortDir;
+      const val = (it, key) => key === 'opts' ? (it.of ? null : (otherOpts(it.asin) || { length: null }).length) : it[key];
       rows.sort((a, b) => {
-        const va = a[k], vb = b[k];
+        const va = val(a, k), vb = val(b, k);
         const ea = va == null || va === '', eb = vb == null || vb === '';
         if (ea || eb) return ea === eb ? 0 : ea ? 1 : -1;
         return (typeof va === 'string' ? va.localeCompare(vb) : va - vb) * dir;
@@ -711,13 +879,16 @@
         }
         frag.appendChild(rowOf[it.asin] = el('tr', { class: miss.has(it.asin) ? 'aup-miss' : '' }, [
           el('td', {}, [el('button', { class: 'aup-x', text: '✕', title: 'Remove', onclick: () => removeItem(it.asin) })]),
-          el('td', {}, [el('button', { class: 'aup-pic', text: '🖼', title: 'Show pictures; jump to it in the Amazon tab (page number blinks if it is on another page)', onclick: () => { showPics(it); jumpTo(it.asin); } })]),
+          el('td', {}, [el('button', { class: 'aup-pic', text: '🖼', title: 'Show pictures; jump to it in the Amazon tab (page number blinks if it is on another page)', onclick: () => { showPics(it); jumpTo(it.of || it.asin, it.asin); } })]),
           el('td', {}, [el('a', { href: 'https://www.amazon.com/dp/' + it.asin, target: '_blank', rel: 'noopener', text: it.title, title: it.title })]),
           el('td', { class: 'n', text: money(it.price, 2) }),
           el('td', { class: 'n', text: it.size }),
           per,
           el('td', { class: 'n aup-dim', text: it.amzUnit }),
-          el('td', { class: 'n aup-dim', text: String(it.page || '') }),
+          optCell(it),
+          el('td', it.of
+            ? { class: 'n aup-dim aup-pg', text: (it.page || '') + '⤷', title: 'Option of: ' + it.ofTitle + (it.page ? ' (page ' + it.page + ')' : '') }
+            : { class: 'n aup-dim aup-pg', text: String(it.page || '') }),
         ]));
       }
       tbody.replaceChildren(frag);

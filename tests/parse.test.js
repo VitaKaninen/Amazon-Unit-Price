@@ -78,5 +78,23 @@ check('gallery: 3 pictures, hiRes preferred, null hiRes -> large, stops at array
   g.length === 3 && g[0].big === '/tests/img/1.svg' && g[1].big === '/tests/img/2.svg' && !JSON.stringify(g).includes('WRONG'), g);
 check('gallery: none on a page without colorImages', parseGallery('<html>captcha</html>').length === 0);
 
+// options (mock shapes follow the user's saved Gummi Bears pages and HAR, 2026-12-19)
+const { parseOptions, parseSlots, buildOption } = require('../Amazon-Unit-Price.user.js');
+const fs = require('fs');
+const op = parseOptions(fs.readFileSync(__dirname + '/dp/B0AAAAAAA1/index.html', 'utf8'));
+check('options: list, parent, ptd, pgid', op.list.length === 6 && op.parent === 'B0PARENT01' && op.ptd === 'COFFEE'
+  && op.pgid === 'grocery_display_on_website' && op.list[1].label === 'Decaf / 25.9 Ounce', op);
+check('options: none on a page without twister data', parseOptions('<html></html>').list.length === 0);
+const sl = parseSlots(fs.readFileSync(__dirname + '/slots/index.html', 'utf8'));
+check('slots: price, missing isAvailable = available, out of stock', sl.B0OPT00001.price === 9.99 && sl.B0OPT00004.avail === true
+  && sl.B0OPT00003.avail === false && sl.B0OPT00003.price === null, sl);
+check('slots: a slot-less segment does not borrow the next price',
+  !parseSlots('"ASIN" : "B0NOSLOT01", "x":1 }\n"ASIN" : "B0HASSLOT1", "twisterSlotJson":{"price":5}').B0NOSLOT01);
+const parent = { asin: 'B0AAAAAAA1', title: 'Folgers Classic Roast Ground Coffee, 25.9 Ounce Canister', page: 3 };
+const ob = buildOption(op.list[4], sl.B0OPT00004, parent);
+check('option record: size from label, page and parent kept', near(ob.perOz, 24 / 72) && ob.page === 3 && ob.of === 'B0AAAAAAA1', ob);
+const flav = buildOption({ asin: 'B0FLAVOR01', label: 'Cherry' }, { price: 10, avail: true }, { asin: 'B0P', title: 'Gummies 2 lb bag', page: 1 });
+check('option record: flavor-only label takes the listing size', near(flav.perOz, 10 / 32), flav);
+
 console.log('DONE', failed, 'failed');
 process.exitCode = failed ? 1 : 0;
