@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Amazon Unit Price
 // @namespace   https://github.com/VitaKaninen
-// @version     0.7.0
+// @version     0.8.0
 // @author      VitaKaninen
 // @description Pick "Show pricing window" from the userscript menu on Amazon: a popup table of search results with price per ounce; start/pause collecting, filter, sort, remove.
 // @match       https://www.amazon.com/*
@@ -177,34 +177,74 @@
     return '';
   }
 
+  // Largest picture of a card (srcset), else its src.
+  function cardImage(card) {
+    const img = card.querySelector('img.s-image') || card.querySelector('img[srcset], img[src*="/images/I/"]');
+    if (!img) return '';
+    let best = img.src || '', bx = 0;
+    for (const part of (img.getAttribute('srcset') || '').split(',')) {
+      const [u, d] = part.trim().split(/\s+/);
+      const x = parseFloat(d) || 0;
+      if (u && x > bx) { bx = x; best = new URL(u, location.href).href; }
+    }
+    return best;
+  }
+
   // Records for every result currently on the page.
   function readPage() {
     const page = +(new URLSearchParams(location.search).get('page') || 1);
     const out = [];
     for (const [asin, card] of findCards()) {
       const title = cardTitle(card);
-      if (title) out.push(buildItem(asin, title, cardPrice(card), card.textContent.replace(/\s+/g, ' '), page));
+      if (!title) continue;
+      const rec = buildItem(asin, title, cardPrice(card), card.textContent.replace(/\s+/g, ' '), page);
+      rec.img = cardImage(card);
+      out.push(rec);
     }
     return out;
   }
 
+  // Amazon image URL without its size modifier ("71ab._AC_UL320_.jpg" -> "71ab.jpg") = the original.
+  function fullImg(u) {
+    return (u || '').replace(/(\/images\/I\/[^/.]+)\._[^/]*(\.[a-z]+)$/i, '$1$2');
+  }
+
+  // Product page HTML -> [{big, small}] from its colorImages 'initial' list; [] if absent.
+  function parseGallery(html) {
+    const at = html.search(/['"]colorImages['"]\s*:/);
+    if (at < 0) return [];
+    const ini = html.slice(at, at + 400000).search(/['"]initial['"]\s*:\s*\[/);
+    if (ini < 0) return [];
+    let block = html.slice(at + ini, at + 400000);
+    const end = block.indexOf('}]');
+    if (end > 0) block = block.slice(0, end + 2);
+    const larges = [...block.matchAll(/"large"\s*:\s*"([^"]+)"/g)].map(m => m[1]);
+    const hires = [...block.matchAll(/"hiRes"\s*:\s*(?:null|"([^"]*)")/g)].map(m => m[1] || '');
+    const pair = hires.length === larges.length;
+    return larges.map((l, i) => ({ big: (pair && hires[i]) || l, small: l }));
+  }
+
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { parseSize, parseUnitPrice, parsePrice, buildItem, findCards, readPage };
+    module.exports = { parseSize, parseUnitPrice, parsePrice, buildItem, findCards, readPage, fullImg, parseGallery };
     return;
   }
 
   // ---- shared
   const WINDOW_URL = typeof AUP_TEST_WINDOW_URL !== 'undefined' ? AUP_TEST_WINDOW_URL : 'https://www.amazon.com/aup-pricing-window';
+  const DP_URL = typeof AUP_TEST_DP_URL !== 'undefined' ? AUP_TEST_DP_URL : 'https://www.amazon.com/dp/';
   const HASH = '#aup-window=';
   const K_UI = 'aup_ui';
   const kData = id => 'aup_d_' + id, kState = id => 'aup_s_' + id, kIn = id => 'aup_in_' + id, kHover = id => 'aup_h_' + id;
+  const kGo = id => 'aup_go_' + id, kGot = id => 'aup_got_' + id;
+  const GO_WAIT_MS = 800;
+  const BLINK_MS = 2400;
   const STALE_MS = 3 * 864e5;
   const SCAN_MS = 700;
   const UI_DEFAULT = { sortKey: 'perOz', sortDir: 1, filter: '', filterHistory: [], hideNonMatch: true, onlyPriced: false, w: 720, h: 480, x: null, y: null };
   const HIST_MAX = 25;
   const loadUi = () => Object.assign({}, UI_DEFAULT, GM_getValue(K_UI, {}));
   const COLS = [
-    ['x', ''], ['title', 'Item'], ['price', 'Price'], ['sizeOz', 'Size'],
+    ['x', ''], ['pic', ''], ['title', 'Item'], ['price', 'Price'], ['sizeOz', 'Size'],
     ['perOz', '$/oz'], ['amzUnit', 'Amazon unit'], ['page', 'Pg'],
   ];
 
@@ -265,6 +305,18 @@
         else { document.removeEventListener('mouseover', onHover); hot = ''; }
       }
     };
+    // Window asked to show a listing: scroll to and outline it if it is on this page; always answer.
+    const goTo = v => {
+      const hit = findCards().find(([a]) => a === v.asin);
+      const card = hit && hit[1];
+      GM_setValue(kGot(id), { asin: v.asin, ts: v.ts, found: !!card });
+      if (!card) return;
+      card.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      const o = card.style.outline, off = card.style.outlineOffset;
+      card.style.outline = '3px solid #89b4fa'; card.style.outlineOffset = '2px';
+      setTimeout(() => { card.style.outline = o; card.style.outlineOffset = off; }, 2000);
+    };
+    GM_addValueChangeListener(kGo(id), (k, o, v, remote) => { if (remote && v && document.readyState !== 'loading') goTo(v); });
     GM_addValueChangeListener(kState(id), () => { if (document.readyState !== 'loading') apply(); });
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', apply, { once: true });
     else apply();
@@ -303,7 +355,7 @@
       if (!k.startsWith('aup_s_')) continue;
       const id = k.slice(6), s = GM_getValue(k, null);
       if (id === keep || (s && now - s.ts < STALE_MS)) continue;
-      [kData(id), kState(id), kIn(id), kHover(id)].forEach(key => GM_deleteValue(key));
+      [kData(id), kState(id), kIn(id), kHover(id), kGo(id), kGot(id)].forEach(key => GM_deleteValue(key));
     }
   }
 
@@ -341,9 +393,25 @@
     .aup-dim{color:#6c7086}
     tr.aup-miss td,tr.aup-miss td a{color:#6c7086}
     tr.aup-miss td{background:rgba(243,139,168,.07)}
-    tr.aup-miss td:nth-child(2){box-shadow:inset 3px 0 #f38ba8}
+    tr.aup-miss td:nth-child(3){box-shadow:inset 3px 0 #f38ba8}
     tr.aup-hot td{background:#45475a}
-    tr.aup-hot td:nth-child(2){box-shadow:inset 3px 0 #89b4fa}
+    tr.aup-hot td:nth-child(3){box-shadow:inset 3px 0 #89b4fa}
+    .aup-pic{background:none;padding:0 4px;font-size:13px}
+    .aup-pic:hover{background:#45475a}
+    tr.aup-shown td{background:#313244}
+    @keyframes aup-blink{0%,100%{background:transparent;color:#6c7086}50%{background:#f9e2af;color:#1e1e2e}}
+    td.aup-blink{animation:aup-blink .6s ease-in-out 4;font-weight:700}
+    .aup-view{flex:0 0 55%;min-height:160px;display:flex;flex-direction:column;background:#11111b;border-top:2px solid #45475a}
+    .aup-vhead{display:flex;align-items:center;gap:8px;padding:6px 8px;background:#313244}
+    .aup-vhead a{flex:1;color:#cdd6f4;text-decoration:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .aup-vhead a:hover{color:#89b4fa}
+    .aup-stage{flex:1;min-height:0;position:relative;display:flex;align-items:center;justify-content:center;padding:8px 44px}
+    .aup-big{max-width:100%;max-height:100%;object-fit:contain;background:#fff;border-radius:4px}
+    .aup-nav{position:absolute;top:50%;transform:translateY(-50%);font-size:22px;padding:10px 12px;background:#45475acc}
+    .aup-prev{left:6px}.aup-next{right:6px}
+    .aup-strip{display:flex;gap:6px;padding:6px 8px;overflow-x:auto;background:#181825}
+    .aup-strip img{height:48px;width:48px;object-fit:contain;background:#fff;border-radius:3px;cursor:pointer;opacity:.6;border:2px solid transparent}
+    .aup-strip img.on{opacity:1;border-color:#89b4fa}
     .aup-ver{color:#6c7086;font-size:11px;text-align:right;padding:2px 8px}
   `;
 
@@ -404,7 +472,123 @@
     document.addEventListener('mousedown', e => {
       if (menu && !menu.contains(e.target) && e.target !== histBtn) toggleMenu(false);
     });
-    document.addEventListener('keydown', e => { if (e.key === 'Escape' && menu) toggleMenu(false); });
+    document.addEventListener('keydown', e => {
+      if (view) {
+        if (e.key === 'Escape') closePics();
+        else if (e.key === 'ArrowLeft') view.set(view.i - 1);
+        else if (e.key === 'ArrowRight') view.set(view.i + 1);
+        else return;
+        e.preventDefault();
+      } else if (e.key === 'Escape' && menu) toggleMenu(false);
+    });
+
+    // ---- picture viewer + jump to the listing in the tab
+    const galleries = {};
+    let view = null, goTimer = 0, goTs = 0, blink = null;
+
+    // Fetches a listing's product page once and reads its picture list.
+    function loadGallery(asin) {
+      if (!galleries[asin]) galleries[asin] = fetch(DP_URL + asin, { credentials: 'include' })
+        .then(r => r.ok ? r.text() : Promise.reject(new Error('HTTP ' + r.status)))
+        .then(parseGallery)
+        .catch(e => { delete galleries[asin]; throw e; });
+      return galleries[asin];
+    }
+
+    // Overlay with the listing's pictures: search picture first, the product page's gallery when it arrives.
+    function showPics(it) {
+      closePics();
+      const big = el('img', { class: 'aup-big', alt: it.title });
+      const count = el('span', { class: 'aup-dim' });
+      const note = el('span', { class: 'aup-dim' });
+      const strip = el('div', { class: 'aup-strip' });
+      const prev = el('button', { class: 'aup-nav aup-prev', text: '‹', title: 'Previous (←)', onclick: () => v.set(v.i - 1) });
+      const next = el('button', { class: 'aup-nav aup-next', text: '›', title: 'Next (→)', onclick: () => v.set(v.i + 1) });
+      const stage = el('div', { class: 'aup-stage' }, [prev, big, next]);
+      const box = el('div', { class: 'aup-view' }, [
+        el('div', { class: 'aup-vhead' }, [
+          el('a', { href: 'https://www.amazon.com/dp/' + it.asin, target: '_blank', rel: 'noopener', text: it.title, title: it.title }),
+          note, count,
+          el('button', { class: 'aup-close', text: '✕', title: 'Close (Esc)', onclick: () => closePics() }),
+        ]),
+        stage, strip,
+      ]);
+      stage.addEventListener('click', e => { if (e.target === stage) closePics(); });
+      const v = view = { asin: it.asin, i: 0, pics: [], box };
+      v.set = i => {
+        const n = v.pics.length;
+        if (!n) return;
+        v.i = (i % n + n) % n;
+        const p = v.pics[v.i];
+        big.onerror = () => { big.onerror = null; if (p.small && big.src !== p.small) big.src = p.small; };
+        big.src = p.big;
+        count.textContent = n > 1 ? (v.i + 1) + ' / ' + n : '';
+        prev.style.display = next.style.display = n > 1 ? '' : 'none';
+        [...strip.children].forEach((t, k) => t.classList.toggle('on', k === v.i));
+      };
+      v.load = pics => {
+        v.pics = pics;
+        strip.replaceChildren(...(pics.length > 1 ? pics.map((p, k) => el('img', { src: p.small, onclick: () => v.set(k) })) : []));
+        strip.style.display = pics.length > 1 ? '' : 'none';
+        big.style.display = pics.length ? '' : 'none';
+        prev.style.display = next.style.display = pics.length > 1 ? '' : 'none';
+        v.set(0);
+      };
+      v.load(it.img ? [{ big: fullImg(it.img), small: it.img }] : []);
+      note.textContent = 'loading pictures…';
+      document.body.insertBefore(box, document.querySelector('.aup-ver'));
+      markShown();
+      if (rowOf[it.asin]) rowOf[it.asin].scrollIntoView({ block: 'nearest' });
+      loadGallery(it.asin).then(pics => {
+        if (view !== v) return;
+        if (pics.length) { note.textContent = ''; v.load(pics); }
+        else note.textContent = it.img ? 'only the search picture (product page had no gallery)' : 'no pictures found';
+      }, e => {
+        if (view !== v) return;
+        note.textContent = (it.img ? 'only the search picture' : 'no pictures') + ' (product page: ' + e.message + ')';
+      });
+    }
+
+    function closePics() {
+      if (view) { view.box.remove(); view = null; markShown(); }
+    }
+
+    function markShown() {
+      document.querySelectorAll('tr.aup-shown').forEach(r => r.classList.remove('aup-shown'));
+      const r = view && rowOf[view.asin];
+      if (r) r.classList.add('aup-shown');
+    }
+
+    // Asks the tab to scroll to the listing; no "found" answer in GO_WAIT_MS -> blink its page number.
+    function jumpTo(asin) {
+      goTs = Date.now();
+      GM_setValue(kGo(id), { asin, ts: goTs });
+      clearTimeout(goTimer);
+      goTimer = setTimeout(() => blinkPage(asin), GO_WAIT_MS);
+    }
+    GM_addValueChangeListener(kGot(id), (k, o, v, remote) => {
+      if (!remote || !v || v.ts !== goTs) return;
+      clearTimeout(goTimer);
+      if (!v.found) blinkPage(v.asin);
+    });
+
+    function blinkPage(asin) {
+      blink = { asin, t: Date.now() };
+      applyBlink();
+    }
+
+    // (Re)applies the page-number blink, resuming mid-animation after a re-render.
+    function applyBlink() {
+      const r = blink && rowOf[blink.asin];
+      if (!r || !r.isConnected) return;
+      const age = Date.now() - blink.t;
+      if (age > BLINK_MS) { blink = null; return; }
+      const td = r.lastElementChild;
+      td.classList.remove('aup-blink');
+      void td.offsetWidth;
+      td.style.animationDelay = -age + 'ms';
+      td.classList.add('aup-blink');
+    }
     const hideChk = el('input', { type: 'checkbox' });
     hideChk.checked = ui.hideNonMatch;
     hideChk.addEventListener('change', () => { ui.hideNonMatch = hideChk.checked; saveUi(); render(); });
@@ -417,7 +601,7 @@
     const tr = el('tr');
     for (const [key, label] of COLS) {
       const th = el('th', { text: label });
-      if (key !== 'x') th.addEventListener('click', () => {
+      if (label) th.addEventListener('click', () => {
         ui.sortDir = ui.sortKey === key ? -ui.sortDir : 1; ui.sortKey = key; saveUi(); render();
       });
       headCells[key] = th; tr.appendChild(th);
@@ -498,7 +682,7 @@
         return (typeof va === 'string' ? va.localeCompare(vb) : va - vb) * dir;
       });
       for (const [key, label] of COLS)
-        if (key !== 'x') headCells[key].textContent = label + (key === k ? (dir > 0 ? ' ▲' : ' ▼') : '');
+        if (label) headCells[key].textContent = label + (key === k ? (dir > 0 ? ' ▲' : ' ▼') : '');
       const frag = document.createDocumentFragment();
       for (const it of rows) {
         const per = el('td', { class: 'n' + (it.warn ? ' aup-warn' : '') });
@@ -508,6 +692,7 @@
         }
         frag.appendChild(rowOf[it.asin] = el('tr', { class: miss.has(it.asin) ? 'aup-miss' : '' }, [
           el('td', {}, [el('button', { class: 'aup-x', text: '✕', title: 'Remove', onclick: () => removeItem(it.asin) })]),
+          el('td', {}, [el('button', { class: 'aup-pic', text: '🖼', title: 'Show pictures; jump to it in the Amazon tab (page number blinks if it is on another page)', onclick: () => { showPics(it); jumpTo(it.asin); } })]),
           el('td', {}, [el('a', { href: 'https://www.amazon.com/dp/' + it.asin, target: '_blank', rel: 'noopener', text: it.title, title: it.title })]),
           el('td', { class: 'n', text: money(it.price, 2) }),
           el('td', { class: 'n', text: it.size }),
@@ -518,6 +703,8 @@
       }
       tbody.replaceChildren(frag);
       applyHot();
+      markShown();
+      applyBlink();
     }
 
     GM_addValueChangeListener(kIn(id), (k, o, v, remote) => { if (remote && v) merge(v.items); });

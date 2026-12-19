@@ -69,5 +69,14 @@ check('amazon /ounce on an oz title stays weight', e.kind === 'wt', e);
 const f = buildItem('B000000006', 'Kirkland Signature Organic Peanut Butter, Creamy, 28 oz (2 Pack)', '$27.99', '($1.00/ounce)', 1);
 check('amazon ignoring the pack -> title wins', near(f.perOz, 0.4998) && f.src === 'title' && f.warn, f);
 
+// pictures
+const { fullImg, parseGallery } = require('../Amazon-Unit-Price.user.js');
+check('fullImg strips size modifier', fullImg('https://m.media-amazon.com/images/I/71WWwuvrvgL._AC_UL960_QL65_.jpg') === 'https://m.media-amazon.com/images/I/71WWwuvrvgL.jpg');
+check('fullImg leaves plain URL', fullImg('https://m.media-amazon.com/images/I/71WWwuvrvgL.jpg') === 'https://m.media-amazon.com/images/I/71WWwuvrvgL.jpg');
+const g = parseGallery(require('fs').readFileSync(__dirname + '/dp/B0AAAAAAA1', 'utf8'));
+check('gallery: 3 pictures, hiRes preferred, null hiRes -> large, stops at array end',
+  g.length === 3 && g[0].big === '/tests/img/1.svg' && g[1].big === '/tests/img/2.svg' && !JSON.stringify(g).includes('WRONG'), g);
+check('gallery: none on a page without colorImages', parseGallery('<html>captcha</html>').length === 0);
+
 console.log('DONE', failed, 'failed');
 process.exitCode = failed ? 1 : 0;

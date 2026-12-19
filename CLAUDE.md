@@ -3,13 +3,14 @@
 Userscript (LibreWolf + Violentmonkey) on amazon.com. User's goal: find the cheapest product per ounce across ~10
 search-result pages. Dormant until the menu item "Show pricing window" opens a popup window (a real window, so it
 can sit outside the browser and resize natively). The window starts **paused**; Start/Pause controls collecting.
-Table: title, price, size, $/oz, Amazon's unit text, results page. Title filter (words required, `-word` excluded),
+Table: ✕, 🖼, title, price, size, $/oz, Amazon's unit text, results page. Title filter (words required, `-word` excluded),
 sortable columns, ✕ removes a listing for good (until Clear). Closing the window stops collecting; data is kept
 for that tab.
 
 Tests: `node tests/parse.test.js` → `DONE 0 failed` (parsing). Window + tab: serve this folder (`.claude/launch.json`
 "aup-tests"), open `/tests/mock.html` (the tab; its "menu" button calls the menu command) and, in a second tab,
-`/tests/mock.html#aup-window=<sessionStorage.aup_id of the first>` (the window). The built-in browser blocks popups
+`/tests/mock.html#aup-window=<sessionStorage.aup_id of the first>` (the window). `AUP_TEST_DP_URL` points the
+picture fetch at `tests/dp/` (only B0AAAAAAA1 has a gallery; the rest 404 → fallback path). The built-in browser blocks popups
 from Claude's clicks, so the real `window.open` path is only testable by the user. The mock loads the script with a
 `?timestamp` because the pane caches it (a stale copy once made a test run the old version).
 Real page: `tests/amazon-sample.html` (user's saved "peanut butter" results, 2026-12-18; gitignored — it can hold
@@ -20,7 +21,8 @@ the user's name/address). Serve the folder, open it, then in the page: fetch the
 - Tab id = `sessionStorage.aup_id` (survives navigation, dies with the tab; a duplicated tab shares it).
 - GM keys per tab id: `aup_s_<id>` state `{open, running, ts}` (written only by the window), `aup_in_<id>` the
   current page's records (written only by the tab, only while open && running), `aup_h_<id>` hovered ASIN (tab), `aup_d_<id>` `{items, removed}`
-  (written only by the window, which merges `aup_in` changes). One writer per key — keep it that way.
+  (written only by the window, which merges `aup_in` changes), `aup_go_<id>` `{asin, ts}` jump request (window),
+  `aup_got_<id>` `{asin, ts, found}` the tab's answer (tab). One writer per key — keep it that way.
 - Window = `https://www.amazon.com/aup-pricing-window#aup-window=<id>`, an Amazon 404 page; the script runs there at
   document-start, `window.stop()`s it and replaces the document. Same origin, so the script itself runs in the
   window — an about:blank popup driven by the tab would die when the tab navigates.
@@ -40,6 +42,13 @@ the user's name/address). Serve the folder, open it, then in the page: fetch the
   always hides. Closing the window clears the filter (user, v0.7.0) after saving it to `aup_ui.filterHistory`
   (most recent first, `HIST_MAX`); also saved on the input's `change` (Enter/blur). ▾ lists them; ✕ forgets one.
 - Window opens paused every time; `pagehide` writes `open:false` and saves size/position to `aup_ui`.
+- 🖼 (user, v0.8.0): opens the picture pane and asks the tab to jump. Tab: card on this page → scroll + outline,
+  answers found; else answers not found → the window blinks that row's Pg cell; no answer in `GO_WAIT_MS` → blink.
+  The pane docks at the bottom, not as an overlay, so the table and the blink stay visible. Pictures: the card's
+  largest srcset image first (`img` in each record), then `fetch(DP_URL + asin)` once per ASIN and `parseGallery`
+  (colorImages 'initial': hiRes else large). **The colorImages shape is from memory, unverified on a live page**
+  (`tests/dp/B0AAAAAAA1` mocks it); a missing block falls back to the search picture with a note.
+  The product-page fetch is one per click, user-initiated, so it is not wired to us-log.
 - Other tabs' keys are deleted when their state is >3 days old (checked on open); there is no tab-close event.
 
 ## Rules that prevent regressions

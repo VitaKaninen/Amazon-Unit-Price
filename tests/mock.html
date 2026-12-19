@@ -24,16 +24,19 @@
   window.GM_addStyle = css => { const s = document.createElement('style'); s.textContent = css; document.head.appendChild(s); };
   window.GM_info = { script: { version: 'test' } };
   window.AUP_TEST_WINDOW_URL = location.origin + location.pathname;
+  window.AUP_TEST_DP_URL = location.origin + '/tests/dp/';
 </script>
 <body>
 <div class="s-main-slot">
   <div data-asin="B0AAAAAAA1" data-component-type="s-search-result"><div>
+    <img class="s-image" src="img/1.svg" srcset="img/1.svg 1x, img/2.svg 2x" width="80">
     <h2 aria-label="Folgers Classic Roast Ground Coffee, 25.9 Ounce Canister"><span>Folgers Classic Roast Ground Coffee, 25.9 Ounce Canister</span></h2>
     <span class="a-price"><span class="a-offscreen">$11.48</span><span aria-hidden="true">$11<span>.48</span></span></span>
     <span>(<span class="a-price a-text-price"><span class="a-offscreen">$0.44</span><span aria-hidden="true">$0.44</span></span>/Ounce)</span>
     <span class="a-price a-text-price" data-a-strike="true"><span class="a-offscreen">$13.99</span></span>
   </div></div>
-  <div data-asin="B0AAAAAAA2" data-component-type="s-search-result"><div>
+  <div data-asin="B0AAAAAAA2" data-component-type="s-search-result" style="margin-top:1500px"><div>
+    <img class="s-image" src="img/3.svg" width="80">
     <h2><span>Store Brand Coffee 12 oz (Pack of 3)</span></h2>
     <span class="a-price"><span class="a-offscreen">$14.97</span></span>
   </div></div>

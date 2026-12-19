@@ -1,0 +1,12 @@
+<!doctype html><!-- Mock product page: colorImages block in the assumed shape of Amazon's (not copied from the live site). -->
+<html><body><div id="imgTagWrapperId"><img id="landingImage" src="../img/1.svg"></div>
+<script>
+P.when('A').register("ImageBlockATF", function(A){
+var data = {
+'colorImages': { 'initial': [{"hiRes":"/tests/img/1.svg","thumb":"/tests/img/1.svg","large":"/tests/img/1.svg","main":{"/tests/img/1.svg":[400,300]},"variant":"MAIN","lowRes":null},{"hiRes":null,"thumb":"/tests/img/2.svg","large":"/tests/img/2.svg","main":{"/tests/img/2.svg":[400,300]},"variant":"PT01","lowRes":null},{"hiRes":"/tests/img/3.svg","thumb":"/tests/img/3.svg","large":"/tests/img/3.svg","main":{"/tests/img/3.svg":[400,300]},"variant":"PT02","lowRes":null}]},
+'colorToAsin': {'initial': {}},
+'heroImage': {'initial': [{"large":"/tests/img/WRONG.svg"}]}
+};
+return data;
+});
+</script></body></html>
