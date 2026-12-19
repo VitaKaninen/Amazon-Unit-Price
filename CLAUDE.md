@@ -55,6 +55,11 @@ page before committing). Serve the folder, open it, then in the page: fetch the 
   any frame-busting script can't navigate the window away; the mode persists as `ui.paneMode`. `@noframes` keeps
   the script out of that frame. Unverified on live Amazon: whether it allows framing (same origin, so likely).
   The product-page fetch is one per click, user-initiated, so it is not wired to us-log.
+- Product options (not built; user asked 2026-12-19, `tests/Gummi Bears*.htm`): every /dp/ page holds the whole
+  option list — `"dimensionValuesDisplayData" : {"<ASIN>":["<flavor>","<size>"],…}` (17 there), `variationValues`,
+  `dimensionToAsinMap`. Other options' prices are NOT in the page (`"slotsFetched":false`); the page's own price is
+  `twister-plus-price-data-price" value="36.67"` / `"desktop_buybox_group_1":[{"displayPrice":…,"priceAmount":…`.
+  So a price per option = one /dp/ fetch per option. Option size text ("80 Ounce (Pack of 4)") parses with `parseSize`.
 - Other tabs' keys are deleted when their state is >3 days old (checked on open); there is no tab-close event.
 
 ## Rules that prevent regressions
