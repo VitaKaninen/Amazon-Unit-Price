@@ -62,6 +62,10 @@ page before committing). Serve the folder, open it, then in the page: fetch the 
   click (user's choice: no background fetching of product pages). Added rows carry `of`/`ofTitle`; Pg shows the
   parent's page + `⤷`; 🖼 on them jumps to the parent card and blinks the option row. `data.opts[asin]` persists
   `{parent, ptd, pgid, list:[{asin,label}]}`.
+  - Opt-click mode (user, v0.13.0; `ui.optMode`, select in the tools bar): `list` = the above; `cheaper`/`all` =
+    clicking `?` or a count queues the listing (`enqueue` → `pump`, one listing at a time, `QUEUE_GAP_MS` apart,
+    mode captured at click). Cell: ⏳ queued, … working, `N +k` done (k added; memory only, gone on reload), `!` failed
+    (click retries). Status shows "options: n to go". The user's intent: click 5–10 listings, walk away.
   - Option list: `"dimensionValuesDisplayData" : {"<ASIN>":["<flavor>","<size>"],…}` in every /dp/ page (Gummi
     Bears: 17). Label without a size (flavor-only) → size from the parent title (`buildOption`).
   - Prices (user's HAR + console, 2026-12-19): `GET /gp/product/ajax/twisterDimensionSlotsDefault?isDimensionSlotsAjax=1

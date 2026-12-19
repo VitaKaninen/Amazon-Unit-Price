@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Amazon Unit Price
 // @namespace   https://github.com/VitaKaninen
-// @version     0.12.0
+// @version     0.13.0
 // @author      VitaKaninen
 // @description Pick "Show pricing window" from the userscript menu on Amazon: a popup table of search results with price per ounce; start/pause collecting, filter, sort, remove.
 // @match       https://www.amazon.com/*
@@ -284,11 +284,13 @@
   const SLOT_URL = typeof AUP_TEST_SLOT_URL !== 'undefined' ? AUP_TEST_SLOT_URL : 'https://www.amazon.com/gp/product/ajax/twisterDimensionSlotsDefault';
   const SLOT_CHUNK = 5;
   const SLOT_GAP_MS = 400;
+  const QUEUE_GAP_MS = 1500;
+  const OPT_MODES = [['list', 'Opt click: show list'], ['cheaper', 'Opt click: add cheaper'], ['all', 'Opt click: add all']];
   const GO_WAIT_MS = 800;
   const BLINK_MS = 2400;
   const STALE_MS = 3 * 864e5;
   const SCAN_MS = 700;
-  const UI_DEFAULT = { sortKey: 'perOz', sortDir: 1, filter: '', filterHistory: [], hideNonMatch: true, onlyPriced: false, paneMode: 'pics', w: 720, h: 480, x: null, y: null };
+  const UI_DEFAULT = { sortKey: 'perOz', sortDir: 1, filter: '', filterHistory: [], hideNonMatch: true, onlyPriced: false, paneMode: 'pics', optMode: 'list', w: 720, h: 480, x: null, y: null };
   const HIST_MAX = 25;
   const loadUi = () => Object.assign({}, UI_DEFAULT, GM_getValue(K_UI, {}));
   const COLS = [
@@ -463,6 +465,8 @@
     .aup-tab.on{background:#89b4fa;color:#1e1e2e}
     .aup-opt{padding:0 6px;min-width:22px}
     .aup-good{color:#a6e3a1}
+    .aup-bad{color:#f38ba8}
+    select.aup-mode{background:#313244;color:#cdd6f4;border:1px solid #45475a;border-radius:4px;padding:2px 4px;font:inherit}
     .aup-optbox{display:none;flex:1;min-height:0;overflow:auto;flex-direction:column;padding:6px 8px;gap:6px}
     .aup-optview .aup-optbox{display:flex}
     .aup-optview .aup-stage,.aup-optview .aup-strip,.aup-optview .aup-picinfo{display:none!important}
@@ -662,6 +666,49 @@
       if (rowOf[it.asin]) rowOf[it.asin].scrollIntoView({ block: 'nearest' });
     }
 
+    const canAdd = (r, it) => r.asin !== it.asin && !data.items[r.asin] && !data.removed[r.asin] && r.price != null;
+    const isCheaper = (r, it) => canAdd(r, it) && it.perOz != null && r.perOz != null && r.perOz < it.perOz;
+    function addRecs(list) {
+      for (const r of list) { r.seen = Date.now(); data.items[r.asin] = r; }
+      if (list.length) { saveData(); render(); }
+    }
+
+    // Opt-click queue (modes cheaper/all): one listing at a time, QUEUE_GAP_MS apart; qState[asin] = wait|run|{added}|{err}.
+    const queue = [], qState = {};
+    let qBusy = false;
+    function enqueue(it) {
+      if (qState[it.asin] === 'wait' || qState[it.asin] === 'run') return;
+      qState[it.asin] = 'wait';
+      queue.push({ asin: it.asin, mode: ui.optMode });
+      render(); pump();
+    }
+    async function pump() {
+      if (qBusy) return;
+      qBusy = true;
+      while (queue.length) {
+        const { asin, mode } = queue.shift();
+        const it = data.items[asin];
+        if (!it) { delete qState[asin]; continue; }
+        qState[asin] = 'run'; render();
+        try {
+          const o = data.opts[asin] || (await loadProduct(asin)).opts;
+          let pick = [];
+          if (o.list.some(x => x.asin !== asin)) {
+            const slots = await loadSlots(asin, o);
+            pick = o.list.map(x => buildOption(x, slots[x.asin], it)).filter(r => mode === 'all' ? canAdd(r, it) : isCheaper(r, it));
+          }
+          addRecs(pick);
+          qState[asin] = { added: pick.length, mode };
+        } catch (e) {
+          qState[asin] = { err: e.message };
+        }
+        render();
+        if (queue.length) await new Promise(r => setTimeout(r, QUEUE_GAP_MS));
+      }
+      qBusy = false;
+      render();
+    }
+
     // Options view: every option with price, $/oz and stock; adds all, or only those cheaper than this listing.
     async function showOptList(it, box, v) {
       const msg = t => box.replaceChildren(el('div', { class: 'aup-dim', text: t }));
@@ -677,13 +724,9 @@
       const draw = () => {
         const recs = o.list.map(x => buildOption(x, slots && slots[x.asin], it));
         recs.sort((a, b) => (a.perOz ?? 1e9) - (b.perOz ?? 1e9) || a.title.localeCompare(b.title));
-        const addable = r => r.asin !== it.asin && !data.items[r.asin] && !data.removed[r.asin] && r.price != null;
-        const cheaper = r => addable(r) && it.perOz != null && r.perOz != null && r.perOz < it.perOz;
+        const addable = r => canAdd(r, it), cheaper = r => isCheaper(r, it);
         const all = recs.filter(addable), cheap = recs.filter(cheaper);
-        const add = list => {
-          for (const r of list) { r.seen = Date.now(); data.items[r.asin] = r; }
-          saveData(); render(); draw();
-        };
+        const add = list => { addRecs(list); draw(); };
         const rows = recs.map(r => {
           const sl = slots && slots[r.asin];
           const state = r.asin === it.asin ? ['this listing', 'aup-dim']
@@ -768,6 +811,10 @@
     const onlyChk = el('input', { type: 'checkbox' });
     onlyChk.checked = ui.onlyPriced;
     onlyChk.addEventListener('change', () => { ui.onlyPriced = onlyChk.checked; saveUi(); render(); });
+    const modeSel = el('select', { class: 'aup-mode', title: 'What clicking a ? or option count does.\nShow list: count, then open the options list.\nAdd cheaper / Add all: queue the listing; options cheaper than it (or all new ones) are added by themselves.' },
+      OPT_MODES.map(([v, t]) => el('option', { value: v, text: t })));
+    modeSel.value = ui.optMode;
+    modeSel.addEventListener('change', () => { ui.optMode = modeSel.value; saveUi(); render(); });
     const rowOf = {};
     let hot = '';
     const headCells = {};
@@ -790,6 +837,7 @@
         filterIn, histBtn,
         el('label', { title: 'Off: non-matching rows stay, dimmed with a red edge' }, [hideChk, document.createTextNode(' hide non-matches')]),
         el('label', {}, [onlyChk, document.createTextNode(' only with $/oz')]),
+        modeSel,
       ]),
       el('div', { class: 'aup-scroll' }, [el('table', {}, [el('thead', {}, [tr]), tbody])]),
       el('div', { class: 'aup-ver', text: 'v' + GM_info.script.version }),
@@ -840,14 +888,27 @@
     // Opt cell: ? (click to read the product page), – (none), or the number of other options (click: options view).
     function optCell(it) {
       if (it.of) return el('td');
+      const q = qState[it.asin];
+      if (q === 'wait') return el('td', { class: 'n aup-dim', text: '⏳', title: 'Queued' });
+      if (q === 'run') return el('td', { class: 'n aup-dim', text: '…', title: 'Reading options' });
       const others = otherOpts(it.asin);
-      if (!others) return el('td', { class: 'n' }, [el('button', { class: 'aup-opt', text: '?', title: "Count this listing's other options (reads its product page)", onclick: e => {
-        const b = e.currentTarget; b.textContent = '…';
-        loadProduct(it.asin).catch(err => { b.textContent = '!'; b.title = 'Product page: ' + err.message; });
-      } })]);
+      const auto = ui.optMode !== 'list';
+      if (q && q.err) return el('td', { class: 'n' }, [el('button', { class: 'aup-opt aup-bad', text: '!', title: 'Failed: ' + q.err + '\nClick to retry', onclick: () => enqueue(it) })]);
+      if (!others) return el('td', { class: 'n' }, [el('button', { class: 'aup-opt', text: '?',
+        title: auto ? 'Queue: ' + (ui.optMode === 'all' ? 'add all its new options' : 'add its options cheaper than it') : "Count this listing's other options (reads its product page)",
+        onclick: e => {
+          if (ui.optMode !== 'list') return enqueue(it);
+          const b = e.currentTarget; b.textContent = '…';
+          loadProduct(it.asin).catch(err => { b.textContent = '!'; b.title = 'Product page: ' + err.message; });
+        } })]);
       if (!others.length) return el('td', { class: 'n aup-dim', text: '–', title: 'No other options' });
-      return el('td', { class: 'n' }, [el('button', { class: 'aup-opt', text: String(others.length),
-        title: others.map(x => x.label).join('\n') + '\n\nClick: prices, add all or only cheaper', onclick: () => showPics(it, 'opts') })]);
+      const done = q && q.added != null ? (q.added ? ' +' + q.added : ' +0') : '';
+      const b = el('button', { class: 'aup-opt' + (q && q.added ? ' aup-good' : ''), text: others.length + done,
+        title: others.map(x => x.label).join('\n')
+          + (q && q.added != null ? '\n\nAdded ' + q.added + (q.mode === 'all' ? ' new' : ' cheaper') + ' option(s)' : '')
+          + '\n\nClick: ' + (auto ? 'queue (' + (ui.optMode === 'all' ? 'add all new' : 'add cheaper') + ')' : 'prices, add all or only cheaper'),
+        onclick: () => ui.optMode !== 'list' ? enqueue(it) : showPics(it, 'opts') });
+      return el('td', { class: 'n' }, [b]);
     }
 
     // Redraws header state and table rows.
@@ -858,7 +919,8 @@
       const miss = new Set(all.filter(it => !matchesText(it)).map(it => it.asin));
       const rows = all.filter(it => (!ui.onlyPriced || it.perOz != null) && !(ui.hideNonMatch && miss.has(it.asin)));
       const matching = rows.filter(it => !miss.has(it.asin)).length;
-      status.textContent = (running ? 'Collecting' : 'Paused') + ' · ' + matching + ' / ' + all.length;
+      const qn = queue.length + (qBusy ? 1 : 0);
+      status.textContent = (running ? 'Collecting' : 'Paused') + ' · ' + matching + ' / ' + all.length + (qn ? ' · options: ' + qn + ' to go' : '');
       document.title = 'Unit price — ' + (running ? 'collecting' : 'paused') + ' (' + all.length + ')';
       const k = ui.sortKey, dir = ui.sortDir;
       const val = (it, key) => key === 'opts' ? (it.of ? null : (otherOpts(it.asin) || { length: null }).length) : it[key];
