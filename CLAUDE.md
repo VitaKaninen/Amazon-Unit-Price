@@ -27,7 +27,9 @@ shape of Amazon results, not verified against the live site.
   (user, v0.3.0). Popup blocked (a menu click does not count as a user gesture in LibreWolf) → 15 s on-page
   "Open pricing window" button; after the user allowed popups for amazon.com that button opens it.
 - Opens as a tab, not a window, on the user's LibreWolf: `browser.link.open_newwindow.restriction` = 0 there
-  (forces every script popup into a tab; 2 = Firefox default). Not fixable from the script; user's call.
+  (forces every script popup into a tab; 2 = Firefox default). Settled (user, 2026-12-18): keep the tab, the user
+  drags it out. With 2, a real window opened but stayed empty: the user's auto-container extension put it in a
+  temporary container. Don't reopen this.
 - Tab scans are **throttled** (`SCAN_MS`, on mutation and scroll), never debounced: Amazon mutates nonstop, so a
   debounce never fired after the first scan (v0.4.0: only the first ~10 results were collected).
 - Hover: while the window is open (paused too) the tab writes the hovered card's ASIN to `aup_h_<id>`; the window
