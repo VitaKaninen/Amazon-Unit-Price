@@ -37,7 +37,8 @@ the user's name/address). Serve the folder, open it, then in the page: fetch the
 - Hover: while the window is open (paused too) the tab writes the hovered card's ASIN to `aup_h_<id>`; the window
   highlights and scrolls to that row.
 - Filter: "hide non-matches" on = drop them; off = keep them dimmed with a red edge (`aup-miss`). "only with $/oz"
-  always hides.
+  always hides. Closing the window clears the filter (user, v0.7.0) after saving it to `aup_ui.filterHistory`
+  (most recent first, `HIST_MAX`); also saved on the input's `change` (Enter/blur). ▾ lists them; ✕ forgets one.
 - Window opens paused every time; `pagehide` writes `open:false` and saves size/position to `aup_ui`.
 - Other tabs' keys are deleted when their state is >3 days old (checked on open); there is no tab-close event.
 

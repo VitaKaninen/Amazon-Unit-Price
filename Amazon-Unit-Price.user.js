@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Amazon Unit Price
 // @namespace   https://github.com/VitaKaninen
-// @version     0.6.0
+// @version     0.7.0
 // @author      VitaKaninen
 // @description Pick "Show pricing window" from the userscript menu on Amazon: a popup table of search results with price per ounce; start/pause collecting, filter, sort, remove.
 // @match       https://www.amazon.com/*
@@ -200,7 +200,8 @@
   const kData = id => 'aup_d_' + id, kState = id => 'aup_s_' + id, kIn = id => 'aup_in_' + id, kHover = id => 'aup_h_' + id;
   const STALE_MS = 3 * 864e5;
   const SCAN_MS = 700;
-  const UI_DEFAULT = { sortKey: 'perOz', sortDir: 1, filter: '', hideNonMatch: true, onlyPriced: false, w: 720, h: 480, x: null, y: null };
+  const UI_DEFAULT = { sortKey: 'perOz', sortDir: 1, filter: '', filterHistory: [], hideNonMatch: true, onlyPriced: false, w: 720, h: 480, x: null, y: null };
+  const HIST_MAX = 25;
   const loadUi = () => Object.assign({}, UI_DEFAULT, GM_getValue(K_UI, {}));
   const COLS = [
     ['x', ''], ['title', 'Item'], ['price', 'Price'], ['sizeOz', 'Size'],
@@ -318,7 +319,14 @@
     .aup-run.paused{background:#a6e3a1;color:#1e1e2e}
     .aup-run.running{background:#f9e2af;color:#1e1e2e}
     .aup-close{background:none;color:#f38ba8;font-size:15px;padding:0 6px}
-    .aup-tools{display:flex;gap:8px;align-items:center;padding:6px 8px}
+    .aup-tools{display:flex;gap:8px;align-items:center;padding:6px 8px;position:relative}
+    .aup-hist-btn{padding:3px 7px}
+    .aup-menu{position:absolute;top:100%;left:8px;min-width:280px;max-width:90vw;max-height:260px;overflow:auto;z-index:5;
+      background:#313244;border:1px solid #45475a;border-radius:4px;box-shadow:0 4px 14px rgba(0,0,0,.4)}
+    .aup-menu div{display:flex;align-items:center;gap:6px;padding:4px 8px;cursor:pointer}
+    .aup-menu div:hover{background:#45475a}
+    .aup-menu span{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .aup-menu .aup-empty{color:#6c7086;cursor:default}
     .aup-tools input[type=text]{flex:1;background:#313244;color:#cdd6f4;border:1px solid #45475a;border-radius:4px;padding:3px 6px;font:inherit}
     input[type=checkbox]{accent-color:#89b4fa}
     .aup-scroll{flex:1;overflow:auto;min-height:0}
@@ -359,6 +367,44 @@
     const filterIn = el('input', { type: 'text', placeholder: 'Filter title: words to require, -word to exclude' });
     filterIn.value = ui.filter;
     filterIn.addEventListener('input', () => { ui.filter = filterIn.value; saveUi(); render(); });
+    filterIn.addEventListener('change', () => { remember(filterIn.value); saveUi(); });
+    const histBtn = el('button', { class: 'aup-hist-btn', text: '▾', title: 'Recent filters', onclick: () => toggleMenu() });
+    let menu = null;
+
+    // Puts a filter at the top of the recent list.
+    function remember(f) {
+      f = (f || '').trim();
+      if (!f) return;
+      ui.filterHistory = [f].concat((ui.filterHistory || []).filter(x => x !== f)).slice(0, HIST_MAX);
+    }
+
+    function setFilter(f) {
+      filterIn.value = ui.filter = f;
+      remember(f); saveUi(); render();
+    }
+
+    // Opens/closes the recent-filters list under the filter box.
+    function toggleMenu(force) {
+      const open = force !== undefined ? force : !menu;
+      if (menu) { menu.remove(); menu = null; }
+      if (!open) return;
+      const hist = ui.filterHistory || [];
+      menu = el('div', { class: 'aup-menu' }, hist.length ? hist.map(f => el('div', {
+        title: f,
+        onclick: () => { toggleMenu(false); setFilter(f); filterIn.focus(); },
+      }, [
+        el('span', { text: f }),
+        el('button', { class: 'aup-x', text: '✕', title: 'Forget this filter', onclick: e => {
+          e.stopPropagation();
+          ui.filterHistory = hist.filter(x => x !== f); saveUi(); toggleMenu(true);
+        } }),
+      ])) : [el('div', { class: 'aup-empty', text: 'No saved filters yet' })]);
+      histBtn.parentElement.appendChild(menu);
+    }
+    document.addEventListener('mousedown', e => {
+      if (menu && !menu.contains(e.target) && e.target !== histBtn) toggleMenu(false);
+    });
+    document.addEventListener('keydown', e => { if (e.key === 'Escape' && menu) toggleMenu(false); });
     const hideChk = el('input', { type: 'checkbox' });
     hideChk.checked = ui.hideNonMatch;
     hideChk.addEventListener('change', () => { ui.hideNonMatch = hideChk.checked; saveUi(); render(); });
@@ -384,7 +430,7 @@
         el('button', { class: 'aup-close', text: '✕', title: 'Close (data is kept until the Amazon tab is closed)', onclick: () => window.close() }),
       ]),
       el('div', { class: 'aup-tools' }, [
-        filterIn,
+        filterIn, histBtn,
         el('label', { title: 'Off: non-matching rows stay, dimmed with a red edge' }, [hideChk, document.createTextNode(' hide non-matches')]),
         el('label', {}, [onlyChk, document.createTextNode(' only with $/oz')]),
       ]),
@@ -478,6 +524,8 @@
     GM_addValueChangeListener(kHover(id), (k, o, v, remote) => { if (remote) { hot = v || ''; applyHot(); } });
     addEventListener('pagehide', () => {
       Object.assign(ui, { w: innerWidth, h: innerHeight, x: screenX, y: screenY });
+      remember(ui.filter);
+      ui.filter = '';
       saveUi();
       running = false;
       setState(false);
