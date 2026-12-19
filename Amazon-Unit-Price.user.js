@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Amazon Unit Price
 // @namespace   https://github.com/VitaKaninen
-// @version     0.8.0
+// @version     0.9.0
 // @author      VitaKaninen
 // @description Pick "Show pricing window" from the userscript menu on Amazon: a popup table of search results with price per ounce; start/pause collecting, filter, sort, remove.
 // @match       https://www.amazon.com/*
@@ -213,7 +213,7 @@
   function parseGallery(html) {
     const at = html.search(/['"]colorImages['"]\s*:/);
     if (at < 0) return [];
-    const ini = html.slice(at, at + 400000).search(/['"]initial['"]\s*:\s*\[/);
+    const ini = html.slice(at, at + 400000).search(/['"]initial['"]\s*:\s*(?:[\w.$]+\(\s*['"])?\[/); // 'initial': A.$.parseJSON('[...]')
     if (ini < 0) return [];
     let block = html.slice(at + ini, at + 400000);
     const end = block.indexOf('}]');

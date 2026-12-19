@@ -14,7 +14,8 @@ picture fetch at `tests/dp/` (only B0AAAAAAA1 has a gallery; the rest 404 → fa
 from Claude's clicks, so the real `window.open` path is only testable by the user. The mock loads the script with a
 `?timestamp` because the pane caches it (a stale copy once made a test run the old version).
 Real page: `tests/amazon-sample.html` (user's saved "peanut butter" results, 2026-12-18; gitignored — it can hold
-the user's name/address). Serve the folder, open it, then in the page: fetch the script text, run it with a
+the user's name/address; so is every `tests/Amazon*` and `*_files/` — check `git check-ignore` on any new saved
+page before committing). Serve the folder, open it, then in the page: fetch the script text, run it with a
 `module` shim, call `module.exports.readPage()`. Expected: 75 records, 72 unique ASINs, 2 pack warnings.
 
 ## Design
@@ -46,8 +47,10 @@ the user's name/address). Serve the folder, open it, then in the page: fetch the
   answers found; else answers not found → the window blinks that row's Pg cell; no answer in `GO_WAIT_MS` → blink.
   The pane docks at the bottom, not as an overlay, so the table and the blink stay visible. Pictures: the card's
   largest srcset image first (`img` in each record), then `fetch(DP_URL + asin)` once per ASIN and `parseGallery`
-  (colorImages 'initial': hiRes else large). **The colorImages shape is from memory, unverified on a live page**
-  (`tests/dp/B0AAAAAAA1` mocks it); a missing block falls back to the search picture with a note.
+  (hiRes else large). Real shape (user's saved page `tests/Amazon.com-item.htm`, 2026-12-19, 8 pictures):
+  `'colorImages': { 'initial': A.$.parseJSON('[{"hiRes":…,"large":…},…]')}` — the parseJSON wrapper broke v0.8.0
+  (one picture only). A later `colorImages":{"<variant name>":[…]}` copy exists; the first match is the right one.
+  `tests/dp/B0AAAAAAA1` mocks this shape; a missing block falls back to the search picture with a note.
   The product-page fetch is one per click, user-initiated, so it is not wired to us-log.
 - Other tabs' keys are deleted when their state is >3 days old (checked on open); there is no tab-close event.
 
