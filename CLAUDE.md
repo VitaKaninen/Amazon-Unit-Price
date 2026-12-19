@@ -61,8 +61,13 @@ page before committing). Serve the folder, open it, then in the page: fetch the 
   `twister-plus-price-data-price" value="36.67"` / `"desktop_buybox_group_1":[{"displayPrice":…,"priceAmount":…`.
   So a price per option = one /dp/ fetch per option. Option size text ("80 Ounce (Pack of 4)") parses with `parseSize`.
   Proven live (user ran a console loop, 2026-12-19): `fetch('/dp/'+asin+'?psc=1')` + those two regexes priced 14 of
-  17; the 3 nulls are unexplained (B0G2WSSHKG is the page's `deletedLandingAsinInfo`, likely unavailable). The user's
-  first HAR held only an ad pixel — the option-switch request is still unknown.
+  17; the 3 nulls are unexplained (B0G2WSSHKG is the page's `deletedLandingAsinInfo`, likely unavailable).
+  Cheaper route (user's HAR, 2026-12-19): clicking an option calls `GET /gp/product/ajax/twisterDimensionSlotsDefault`
+  `?isDimensionSlotsAjax=1&vs=1&asinList=<ASIN>&asin=…&productTypeDefinition=<ptd>&productGroupId=<pgid>&parentAsin=…`
+  `&deviceType=web&showFancyPrice=false&twisterFlavor=twisterPlusDesktopConfigurator` (+ `X-Requested-With:
+  XMLHttpRequest`) → ~1.2 KB JSON `{"ASIN":…,"Value":{"content":{"twisterSlotJson":{"isAvailable":true,"price":36.67}}}}`.
+  `ptd`/`pgid`/`parentAsin` are in the page. Unknown: whether `asinList` takes several ASINs in one call (the
+  capture had one). The full switch is `/gp/twister/ajaxv2` (367 KB, `&&&`-separated chunks) — not needed.
 - Other tabs' keys are deleted when their state is >3 days old (checked on open); there is no tab-close event.
 
 ## Rules that prevent regressions
