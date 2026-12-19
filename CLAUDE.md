@@ -11,8 +11,10 @@ Tests: `node tests/parse.test.js` → `DONE 0 failed` (parsing). Window + tab: s
 "aup-tests"), open `/tests/mock.html` (the tab; its "menu" button calls the menu command) and, in a second tab,
 `/tests/mock.html#aup-window=<sessionStorage.aup_id of the first>` (the window). The built-in browser blocks popups
 from Claude's clicks, so the real `window.open` path is only testable by the user. The mock loads the script with a
-`?timestamp` because the pane caches it (a stale copy once made a test run the old version). The mock's markup is an assumed
-shape of Amazon results, not verified against the live site.
+`?timestamp` because the pane caches it (a stale copy once made a test run the old version).
+Real page: `tests/amazon-sample.html` (user's saved "peanut butter" results, 2026-12-18; gitignored — it can hold
+the user's name/address). Serve the folder, open it, then in the page: fetch the script text, run it with a
+`module` shim, call `module.exports.readPage()`. Expected: 75 records, 72 unique ASINs, 2 pack warnings.
 
 ## Design
 - Tab id = `sessionStorage.aup_id` (survives navigation, dies with the tab; a duplicated tab shares it).
@@ -42,12 +44,20 @@ shape of Amazon results, not verified against the live site.
 ## Rules that prevent regressions
 - Recognition is attribute/text based (`data-asin`, `.a-price .a-offscreen`, "($x/Unit)" text), not learned.
   Departs from the folder's learn-the-structure rule pending the user's call.
+- Card = **outermost** `[data-asin]` holding an `h2` and no other ASIN. Amazon repeats the ASIN on inner boxes
+  (add-to-cart, compare); the old innermost rule caught those, which have no title (v0.5.0: 10 of 60 found).
+  "No other ASIN" keeps carousels/containers out.
 - $/oz prefers Amazon's unit price when its unit converts to oz/fl oz; else price ÷ title size. Both present and
-  >20 % apart → ⚠ on the cell.
-- Weight oz and fluid oz are kept apart (`kind`), shown as "fl"; they still sort together.
-- `mg` is skipped as a size (a dose). "Count"/"ct" is never a pack multiplier (ambiguous).
+  >20 % apart → ⚠ on the cell. Exception: title has an N-pack and Amazon's figure ≈ price ÷ one unit (within
+  `PACK_MISS`) → Amazon ignored the pack; use the title (seen on Kirkland 2-pack, WOWBUTTER 6-pack).
+- Weight oz and fluid oz are kept apart (`kind`), shown as "fl"; they still sort together. Amazon writes "/ounce"
+  for liquids too: a bare-ounce Amazon unit on a title sized in a volume unit is labelled fluid.
+- `mg` is skipped as a size (a dose). Grams count only when the title has no other unit, and a size followed by
+  protein/fiber/sugar/fat/carbs is skipped ("7g Protein" once beat "40 Oz").
+- Pack count: "N x size", "N (size)", "Pack/Case/Set/Box of N", "N-pack", then "N Count"/"N ct" last (real data:
+  "16-Ounce Jar, 6 Count" is 6 jars, matching Amazon's unit price). Count alone never creates a size.
 - The parse functions are exported when `module` exists and the script returns before touching the DOM — keep
   that guard above the shared section or the node test breaks.
 - Every `const` used by `runTab`/`runWindow` sits above the boot lines at the bottom (TDZ).
 - `AUP_TEST_WINDOW_URL` is a test hook (page global set by the mock); invisible in Violentmonkey's sandbox.
-- Live amazon.com was never available to Claude (Claude in Chrome blocks the site) — selectors are untested there.
+- Live amazon.com is not reachable by Claude (Claude in Chrome blocks the site); the saved sample is the evidence.

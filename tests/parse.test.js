@@ -22,6 +22,15 @@ const sizes = [
   ['Cereal Family Size 18.8 oz, Case of 10', 188, 'wt'],
   ['Spice Set 8 Count', null, null],
   ['Soda Variety 72 oz total, 6-Pack', 72, 'wt'],
+  // real titles (peanut butter search, 2026-12-18)
+  ['Jif Creamy Peanut Butter, 7g Protein (7% DV), 40 Oz. Jar', 40, 'wt'],
+  ['Jif Extra Crunchy Peanut Butter, 7g Protein (7% DV), 10 (28 Oz.) Jars', 280, 'wt'],
+  ['Jif Creamy Peanut Butter, 16-Ounce Jar, 6 Count', 96, 'wt'],
+  ['Jif Creamy Peanut Butter, 4-Pound Can', 64, 'wt'],
+  ['SKIPPY Creamy Peanut Butter, Plant Based Protein, 40oz x2', 80, 'wt'],
+  ['Crazy Richard\'s NUT_BUTTER (16 Ounce (Pack of 1), Creamy)', 16, 'wt'],
+  ['Protein Bar 20g Protein, 12 Bars', null, null],
+  ['Imported Pasta 500g', 17.637, 'wt'],
 ];
 for (const [t, oz, kind] of sizes) {
   const r = parseSize(t);
@@ -51,6 +60,14 @@ const b = buildItem('B000000002', 'Coffee 12 oz', '$12.00', 'no unit', 2);
 check('falls back to title', near(b.perOz, 1) && b.src === 'title', b);
 const c = buildItem('B000000003', 'Coffee 12 oz', '$12.00', '($0.50/Ounce)', 1);
 check('flags disagreement', c.warn !== '', c);
+
+const d = buildItem('B000000004', 'Olive Oil 16.9 fl oz', '$10.00', '($0.59/ounce)', 1);
+check('amazon /ounce on a fl oz title is fluid', d.kind === 'vol' && near(d.perOz, 0.59), d);
+const e = buildItem('B000000005', 'Peanut Butter 16 oz', '$2.00', '($0.13/ounce)', 1);
+check('amazon /ounce on an oz title stays weight', e.kind === 'wt', e);
+
+const f = buildItem('B000000006', 'Kirkland Signature Organic Peanut Butter, Creamy, 28 oz (2 Pack)', '$27.99', '($1.00/ounce)', 1);
+check('amazon ignoring the pack -> title wins', near(f.perOz, 0.4998) && f.src === 'title' && f.warn, f);
 
 console.log('DONE', failed, 'failed');
 process.exitCode = failed ? 1 : 0;

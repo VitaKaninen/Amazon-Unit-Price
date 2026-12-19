@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Amazon Unit Price
 // @namespace   https://github.com/VitaKaninen
-// @version     0.5.0
+// @version     0.6.0
 // @author      VitaKaninen
 // @description Pick "Show pricing window" from the userscript menu on Amazon: a popup table of search results with price per ounce; start/pause collecting, filter, sort, remove.
 // @match       https://www.amazon.com/*
@@ -38,11 +38,15 @@
     ['quarts?|qts?', 'vol', 32],
     ['pints?|pts?', 'vol', 16],
   ];
+  const GRAM = UNITS.find(u => u[0].startsWith('grams'));
+  const OUNCE = UNITS.find(u => u[0].startsWith('ounces'));
   const UNIT_ALT = UNITS.map(u => '(' + u[0] + ')').join('|');
   const SIZE_RE = new RegExp('(\\d+(?:\\.\\d+)?|\\.\\d+)\\s*-?\\s*(?:' + UNIT_ALT + ')(?![a-z])', 'gi');
   const UNIT_ONLY_RE = new RegExp('^\\s*(\\d+(?:\\.\\d+)?)?\\s*(?:' + UNIT_ALT + ')\\s*$', 'i');
   const UNITPRICE_RE = /\(\s*\$\s*([\d,]+(?:\.\d+)?)(?:\s*\$\s*[\d,]+(?:\.\d+)?)?\s*\/\s*([^)]{1,25})\)/;
   const DISAGREE = 0.2;
+  const PACK_MISS = 0.05;
+  const ASIN_RE = /^[A-Z0-9]{10}$/;
 
   // Normalises thousands separators and decimal commas in a title.
   function normNums(s) {
@@ -55,31 +59,36 @@
     return null;
   }
 
-  // Pack count from a title: "6 x 12 oz", "Pack of 6", "6-Pack", "Case of 12".
+  // Pack count from a title: "6 x 12 oz", "10 (28 Oz.) Jars", "Pack of 6", "6-Pack", "Case of 12", "6 Count".
   function packCount(t, m) {
     const before = t.slice(0, m.index);
     const after = t.slice(m.index + m[0].length);
-    let r = before.match(/(\d+)\s*(?:x|×|\*)\s*$/i) || after.match(/^\s*(?:x|×|\*)\s*(\d+)(?![\d.]|\s*(?:fl|oz|ml|g|l\b))/i);
+    let r = before.match(/(\d+)\s*(?:x|×|\*)\s*$/i) || after.match(/^\s*(?:x|×|\*)\s*(\d+)(?![\d.]|\s*(?:fl|oz|ml|g|l\b))/i)
+      || before.match(/(?:^|[^\d.])(\d+)\s*\(\s*$/);
     if (r) return +r[1];
     if (/^\s*\(?\s*total/i.test(after)) return 1;
-    r = t.match(/\b(?:pack|case|set|box)\s+of\s+(\d+)/i) || t.match(/\b(\d+)\s*-?\s*(?:pack|pk|packs)\b/i);
-    return r ? +r[1] : 1;
+    r = t.match(/\b(?:pack|case|set|box)\s+of\s+(\d+)/i) || t.match(/\b(\d+)\s*-?\s*(?:pack|pk|packs)\b/i)
+      || t.match(/\b(\d+)\s*-?\s*(?:count|ct)\b/i);
+    return r && +r[1] > 0 ? +r[1] : 1;
   }
 
-  // Total size of a listing from its title: {oz, kind, text} or null.
+  // Total size of a listing from its title: {oz, kind, text} or null. Grams only when no other unit (nutrition facts).
   function parseSize(title) {
     const t = normNums(title || '');
     SIZE_RE.lastIndex = 0;
-    let m;
+    let m, gram = null;
     while ((m = SIZE_RE.exec(t))) {
       const u = unitOf(m, 2);
       if (!u || !u[1]) continue;
+      if (/^\s*(?:of\s+)?(?:protein|fiber|fibre|sugars?|fat|carbs?|net\b)/i.test(t.slice(m.index + m[0].length))) continue;
       const each = parseFloat(m[1]) * u[2];
       if (!(each > 0)) continue;
       const n = packCount(t, m);
-      return { oz: each * n, kind: u[1], text: (n > 1 ? n + ' × ' : '') + m[0].trim() };
+      const res = { oz: each * n, n, kind: u[1], text: (n > 1 ? n + ' × ' : '') + m[0].trim() };
+      if (u === GRAM) { if (!gram) gram = res; continue; }
+      return res;
     }
-    return null;
+    return gram;
   }
 
   // Amazon's "($0.31/Ounce)" text -> {perOz, kind, raw} (perOz null when the unit is Count etc.).
@@ -93,7 +102,7 @@
     const u = um && unitOf(um, 2);
     if (!u || !u[1]) return { perOz: null, kind: null, raw };
     const qty = (um[1] ? parseFloat(um[1]) : 1) * u[2];
-    return { perOz: price / qty, kind: u[1], raw };
+    return { perOz: price / qty, kind: u[1], raw, bareOz: u === OUNCE };
   }
 
   // Parses "$1,234.56" -> 1234.56.
@@ -111,8 +120,14 @@
     let perOz = null, kind = null, src = '', warn = '';
     if (amz && amz.perOz != null) {
       perOz = amz.perOz; kind = amz.kind; src = 'amazon';
-      if (calc != null && size.kind === amz.kind && Math.abs(calc - perOz) / perOz > DISAGREE)
-        warn = 'From title: $' + calc.toFixed(3) + '/oz';
+      if (amz.bareOz && size && size.kind === 'vol') kind = 'vol'; // Amazon writes "/ounce" for liquids too
+      if (calc != null && size.kind === kind && Math.abs(calc - perOz) / perOz > DISAGREE) {
+        const single = price / (size.oz / size.n);
+        if (size.n > 1 && Math.abs(single - perOz) / perOz < PACK_MISS) {
+          warn = "Amazon's $" + perOz.toFixed(3) + '/oz ignores the ' + size.n + '-pack; using the title';
+          perOz = calc; src = 'title';
+        } else warn = 'From title: $' + calc.toFixed(3) + '/oz';
+      }
     } else if (calc != null) {
       perOz = calc; kind = size.kind; src = 'title';
     }
@@ -123,46 +138,18 @@
     };
   }
 
-  if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { parseSize, parseUnitPrice, parsePrice, buildItem };
-    return;
-  }
-
-  // ---- shared
-  const WINDOW_URL = typeof AUP_TEST_WINDOW_URL !== 'undefined' ? AUP_TEST_WINDOW_URL : 'https://www.amazon.com/aup-pricing-window';
-  const HASH = '#aup-window=';
-  const K_UI = 'aup_ui';
-  const kData = id => 'aup_d_' + id, kState = id => 'aup_s_' + id, kIn = id => 'aup_in_' + id, kHover = id => 'aup_h_' + id;
-  const STALE_MS = 3 * 864e5;
-  const SCAN_MS = 700;
-  const UI_DEFAULT = { sortKey: 'perOz', sortDir: 1, filter: '', hideNonMatch: true, onlyPriced: false, w: 720, h: 480, x: null, y: null };
-  const loadUi = () => Object.assign({}, UI_DEFAULT, GM_getValue(K_UI, {}));
-  const COLS = [
-    ['x', ''], ['title', 'Item'], ['price', 'Price'], ['sizeOz', 'Size'],
-    ['perOz', '$/oz'], ['amzUnit', 'Amazon unit'], ['page', 'Pg'],
-  ];
-
-  const el = (tag, props, kids) => {
-    const n = document.createElement(tag);
-    if (props) for (const k in props) {
-      if (k === 'class') n.className = props[k];
-      else if (k === 'text') n.textContent = props[k];
-      else if (k.startsWith('on')) n.addEventListener(k.slice(2), props[k]);
-      else n.setAttribute(k, props[k]);
-    }
-    (kids || []).forEach(c => c && n.appendChild(c));
-    return n;
-  };
-
-  // ---- tab side: page reading
-  // Innermost element per ASIN that holds a heading (Amazon nests data-asin wrappers).
+  // ---- page reading (DOM; exported for tests)
+  // Outermost element per ASIN that holds a heading and no other ASIN (inner add-to-cart/compare boxes repeat the ASIN).
   function findCards() {
     const out = [];
     document.querySelectorAll('[data-asin]').forEach(card => {
       const asin = card.getAttribute('data-asin');
-      if (!/^[A-Z0-9]{10}$/.test(asin)) return;
-      if (card.querySelector('[data-asin="' + asin + '"]')) return;
-      if (!card.querySelector('h2')) return;
+      if (!ASIN_RE.test(asin) || !card.querySelector('h2')) return;
+      if (card.parentElement && card.parentElement.closest('[data-asin="' + asin + '"]')) return;
+      for (const x of card.querySelectorAll('[data-asin]')) {
+        const a = x.getAttribute('data-asin');
+        if (a !== asin && ASIN_RE.test(a)) return;
+      }
       out.push([asin, card]);
     });
     return out;
@@ -201,6 +188,37 @@
     return out;
   }
 
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { parseSize, parseUnitPrice, parsePrice, buildItem, findCards, readPage };
+    return;
+  }
+
+  // ---- shared
+  const WINDOW_URL = typeof AUP_TEST_WINDOW_URL !== 'undefined' ? AUP_TEST_WINDOW_URL : 'https://www.amazon.com/aup-pricing-window';
+  const HASH = '#aup-window=';
+  const K_UI = 'aup_ui';
+  const kData = id => 'aup_d_' + id, kState = id => 'aup_s_' + id, kIn = id => 'aup_in_' + id, kHover = id => 'aup_h_' + id;
+  const STALE_MS = 3 * 864e5;
+  const SCAN_MS = 700;
+  const UI_DEFAULT = { sortKey: 'perOz', sortDir: 1, filter: '', hideNonMatch: true, onlyPriced: false, w: 720, h: 480, x: null, y: null };
+  const loadUi = () => Object.assign({}, UI_DEFAULT, GM_getValue(K_UI, {}));
+  const COLS = [
+    ['x', ''], ['title', 'Item'], ['price', 'Price'], ['sizeOz', 'Size'],
+    ['perOz', '$/oz'], ['amzUnit', 'Amazon unit'], ['page', 'Pg'],
+  ];
+
+  const el = (tag, props, kids) => {
+    const n = document.createElement(tag);
+    if (props) for (const k in props) {
+      if (k === 'class') n.className = props[k];
+      else if (k === 'text') n.textContent = props[k];
+      else if (k.startsWith('on')) n.addEventListener(k.slice(2), props[k]);
+      else n.setAttribute(k, props[k]);
+    }
+    (kids || []).forEach(c => c && n.appendChild(c));
+    return n;
+  };
+
   // Tab id in sessionStorage: survives navigation, dies with the tab.
   function tabId() {
     let id = sessionStorage.getItem('aup_id');
@@ -224,7 +242,7 @@
     const soon = () => { if (!timer) timer = setTimeout(sendScan, SCAN_MS); }; // throttle, not debounce: Amazon never stops mutating
     const onHover = e => {
       const card = e.target.closest && e.target.closest('[data-asin]');
-      const asin = card && /^[A-Z0-9]{10}$/.test(card.getAttribute('data-asin')) ? card.getAttribute('data-asin') : '';
+      const asin = card && ASIN_RE.test(card.getAttribute('data-asin')) ? card.getAttribute('data-asin') : '';
       if (asin !== hot) { hot = asin; GM_setValue(kHover(id), asin); }
     };
     const apply = () => {
