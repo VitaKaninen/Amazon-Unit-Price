@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Amazon Unit Price
 // @namespace   https://github.com/VitaKaninen
-// @version     0.3.0
+// @version     0.4.0
 // @author      VitaKaninen
 // @description Pick "Show pricing window" from the userscript menu on Amazon: a popup table of search results with price per ounce; start/pause collecting, filter, sort, remove.
 // @match       https://www.amazon.com/*
@@ -236,18 +236,15 @@
     else apply();
   }
 
-  // Opens (or focuses) this tab's pricing window; falls back to an on-page button if the popup is blocked.
+  // Opens (or reloads and focuses) this tab's pricing window; falls back to an on-page button if the popup is blocked.
   function openWindow(id) {
     gcStale(id);
     const ui = loadUi();
     const feat = 'popup,width=' + ui.w + ',height=' + ui.h + (ui.x != null ? ',left=' + ui.x + ',top=' + ui.y : '');
     let w = null;
-    try { w = window.open('', 'aup-' + id, feat); } catch (e) { w = null; }
+    try { w = window.open(WINDOW_URL + HASH + id, 'aup-' + id, feat); } catch (e) { console.warn('[Amazon Unit Price] window.open failed', e); }
     if (!w) return offerButton(id);
-    let fresh;
-    try { fresh = w.location.href === 'about:blank'; } catch (e) { fresh = false; }
-    if (fresh) w.location.replace(WINDOW_URL + HASH + id);
-    w.focus();
+    try { w.focus(); } catch (e) { /* focus is best effort */ }
   }
 
   // On-page button that opens the window from a real click.

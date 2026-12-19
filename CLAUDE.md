@@ -21,8 +21,10 @@ shape of Amazon results, not verified against the live site.
 - Window = `https://www.amazon.com/aup-pricing-window#aup-window=<id>`, an Amazon 404 page; the script runs there at
   document-start, `window.stop()`s it and replaces the document. Same origin, so the script itself runs in the
   window — an about:blank popup driven by the tab would die when the tab navigates.
-- `openWindow` uses `window.open('', name)`: about:blank back = new window → load the URL; else just focus.
-  Popup blocked (menu clicks may not count as a user gesture) → 15 s on-page "Open pricing window" button.
+- `openWindow` calls `window.open(URL, name)` directly, so an open window reloads (and comes back paused).
+  Failed approach: `window.open('', name)` then `w.location.replace(URL)` — in LibreWolf the popup stayed about:blank
+  (user, v0.3.0). Popup blocked (a menu click does not count as a user gesture in LibreWolf) → 15 s on-page
+  "Open pricing window" button; after the user allowed popups for amazon.com that button opens it.
 - Window opens paused every time; `pagehide` writes `open:false` and saves size/position to `aup_ui`.
 - Other tabs' keys are deleted when their state is >3 days old (checked on open); there is no tab-close event.
 
