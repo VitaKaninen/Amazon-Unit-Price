@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "aup-tests",
+      "runtimeExecutable": "python",
+      "runtimeArgs": ["-m", "http.server", "8737", "--bind", "127.0.0.1", "--directory", "C:/Users/VitaKaninen/Desktop/Projects/GitHub/Monkey Scripts/Amazon-Unit-Price"],
+      "port": 8737
+    }
+  ]
+}

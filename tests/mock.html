@@ -1,0 +1,45 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Mock search results</title>
+<!-- Mock of Amazon search-result markup (assumed shape, not copied from the live site) + GM_* stubs. -->
+<script>
+  const store = JSON.parse(localStorage.getItem('gm') || '{}');
+  window.GM_getValue = (k, d) => k in store ? store[k] : d;
+  window.GM_setValue = (k, v) => { store[k] = v; localStorage.setItem('gm', JSON.stringify(store)); };
+  window.GM_addValueChangeListener = () => {};
+  window.GM_addStyle = css => { const s = document.createElement('style'); s.textContent = css; document.head.appendChild(s); };
+  window.GM_info = { script: { version: 'test' } };
+</script>
+<body>
+<div class="s-main-slot">
+  <div data-asin="B0AAAAAAA1" data-component-type="s-search-result"><div>
+    <h2 aria-label="Folgers Classic Roast Ground Coffee, 25.9 Ounce Canister"><span>Folgers Classic Roast Ground Coffee, 25.9 Ounce Canister</span></h2>
+    <span class="a-price"><span class="a-offscreen">$11.48</span><span aria-hidden="true">$11<span>.48</span></span></span>
+    <span>(<span class="a-price a-text-price"><span class="a-offscreen">$0.44</span><span aria-hidden="true">$0.44</span></span>/Ounce)</span>
+    <span class="a-price a-text-price" data-a-strike="true"><span class="a-offscreen">$13.99</span></span>
+  </div></div>
+  <div data-asin="B0AAAAAAA2" data-component-type="s-search-result"><div>
+    <h2><span>Store Brand Coffee 12 oz (Pack of 3)</span></h2>
+    <span class="a-price"><span class="a-offscreen">$14.97</span></span>
+  </div></div>
+  <div data-asin="B0AAAAAAA3" data-component-type="s-search-result"><div>
+    <h2><span>Cold Brew Concentrate 1 Gallon</span></h2>
+    <span class="a-price"><span class="a-offscreen">$24.00</span></span>
+  </div></div>
+  <div data-asin="B0AAAAAAA4" data-component-type="s-search-result"><div>
+    <h2><span>Coffee Mug, Ceramic</span></h2>
+    <span class="a-price"><span class="a-offscreen">$9.99</span></span>
+  </div></div>
+  <div data-asin=""><h2>Results header</h2></div>
+</div>
+<button id="more" onclick="addCard()">simulate next page (ajax)</button>
+<script>
+  function addCard() {
+    const d = document.createElement('div');
+    d.setAttribute('data-asin', 'B0AAAAAAA5');
+    d.innerHTML = '<h2><span>Espresso Beans 2 lb</span></h2><span class="a-price"><span class="a-offscreen">$19.20</span></span>';
+    document.querySelector('.s-main-slot').appendChild(d);
+  }
+</script>
+<script src="../Amazon-Unit-Price.user.js"></script>
+</body>
