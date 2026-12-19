@@ -3,3 +3,4 @@ tests/amazon-*
 tests/Amazon*
 tests/*_files/
 tests/*.htm
+tests/*.har
