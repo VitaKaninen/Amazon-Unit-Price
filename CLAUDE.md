@@ -60,6 +60,9 @@ page before committing). Serve the folder, open it, then in the page: fetch the 
   `dimensionToAsinMap`. Other options' prices are NOT in the page (`"slotsFetched":false`); the page's own price is
   `twister-plus-price-data-price" value="36.67"` / `"desktop_buybox_group_1":[{"displayPrice":…,"priceAmount":…`.
   So a price per option = one /dp/ fetch per option. Option size text ("80 Ounce (Pack of 4)") parses with `parseSize`.
+  Proven live (user ran a console loop, 2026-12-19): `fetch('/dp/'+asin+'?psc=1')` + those two regexes priced 14 of
+  17; the 3 nulls are unexplained (B0G2WSSHKG is the page's `deletedLandingAsinInfo`, likely unavailable). The user's
+  first HAR held only an ad pixel — the option-switch request is still unknown.
 - Other tabs' keys are deleted when their state is >3 days old (checked on open); there is no tab-close event.
 
 ## Rules that prevent regressions
