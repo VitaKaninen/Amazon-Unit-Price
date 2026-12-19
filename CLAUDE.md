@@ -10,13 +10,14 @@ for that tab.
 Tests: `node tests/parse.test.js` → `DONE 0 failed` (parsing). Window + tab: serve this folder (`.claude/launch.json`
 "aup-tests"), open `/tests/mock.html` (the tab; its "menu" button calls the menu command) and, in a second tab,
 `/tests/mock.html#aup-window=<sessionStorage.aup_id of the first>` (the window). The built-in browser blocks popups
-from Claude's clicks, so the real `window.open` path is only testable by the user. The mock's markup is an assumed
+from Claude's clicks, so the real `window.open` path is only testable by the user. The mock loads the script with a
+`?timestamp` because the pane caches it (a stale copy once made a test run the old version). The mock's markup is an assumed
 shape of Amazon results, not verified against the live site.
 
 ## Design
 - Tab id = `sessionStorage.aup_id` (survives navigation, dies with the tab; a duplicated tab shares it).
 - GM keys per tab id: `aup_s_<id>` state `{open, running, ts}` (written only by the window), `aup_in_<id>` the
-  current page's records (written only by the tab, only while open && running), `aup_d_<id>` `{items, removed}`
+  current page's records (written only by the tab, only while open && running), `aup_h_<id>` hovered ASIN (tab), `aup_d_<id>` `{items, removed}`
   (written only by the window, which merges `aup_in` changes). One writer per key — keep it that way.
 - Window = `https://www.amazon.com/aup-pricing-window#aup-window=<id>`, an Amazon 404 page; the script runs there at
   document-start, `window.stop()`s it and replaces the document. Same origin, so the script itself runs in the
@@ -25,6 +26,14 @@ shape of Amazon results, not verified against the live site.
   Failed approach: `window.open('', name)` then `w.location.replace(URL)` — in LibreWolf the popup stayed about:blank
   (user, v0.3.0). Popup blocked (a menu click does not count as a user gesture in LibreWolf) → 15 s on-page
   "Open pricing window" button; after the user allowed popups for amazon.com that button opens it.
+- Opens as a tab, not a window, on the user's LibreWolf: `browser.link.open_newwindow.restriction` = 0 there
+  (forces every script popup into a tab; 2 = Firefox default). Not fixable from the script; user's call.
+- Tab scans are **throttled** (`SCAN_MS`, on mutation and scroll), never debounced: Amazon mutates nonstop, so a
+  debounce never fired after the first scan (v0.4.0: only the first ~10 results were collected).
+- Hover: while the window is open (paused too) the tab writes the hovered card's ASIN to `aup_h_<id>`; the window
+  highlights and scrolls to that row.
+- Filter: "hide non-matches" on = drop them; off = keep them dimmed with a red edge (`aup-miss`). "only with $/oz"
+  always hides.
 - Window opens paused every time; `pagehide` writes `open:false` and saves size/position to `aup_ui`.
 - Other tabs' keys are deleted when their state is >3 days old (checked on open); there is no tab-close event.
 

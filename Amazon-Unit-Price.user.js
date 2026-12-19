@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Amazon Unit Price
 // @namespace   https://github.com/VitaKaninen
-// @version     0.4.0
+// @version     0.5.0
 // @author      VitaKaninen
 // @description Pick "Show pricing window" from the userscript menu on Amazon: a popup table of search results with price per ounce; start/pause collecting, filter, sort, remove.
 // @match       https://www.amazon.com/*
@@ -132,9 +132,10 @@
   const WINDOW_URL = typeof AUP_TEST_WINDOW_URL !== 'undefined' ? AUP_TEST_WINDOW_URL : 'https://www.amazon.com/aup-pricing-window';
   const HASH = '#aup-window=';
   const K_UI = 'aup_ui';
-  const kData = id => 'aup_d_' + id, kState = id => 'aup_s_' + id, kIn = id => 'aup_in_' + id;
+  const kData = id => 'aup_d_' + id, kState = id => 'aup_s_' + id, kIn = id => 'aup_in_' + id, kHover = id => 'aup_h_' + id;
   const STALE_MS = 3 * 864e5;
-  const UI_DEFAULT = { sortKey: 'perOz', sortDir: 1, filter: '', onlyPriced: false, w: 720, h: 480, x: null, y: null };
+  const SCAN_MS = 700;
+  const UI_DEFAULT = { sortKey: 'perOz', sortDir: 1, filter: '', hideNonMatch: true, onlyPriced: false, w: 720, h: 480, x: null, y: null };
   const loadUi = () => Object.assign({}, UI_DEFAULT, GM_getValue(K_UI, {}));
   const COLS = [
     ['x', ''], ['title', 'Item'], ['price', 'Price'], ['sizeOz', 'Size'],
@@ -211,24 +212,38 @@
   function runTab() {
     const id = tabId();
     GM_registerMenuCommand('Show pricing window', () => openWindow(id));
-    let observer = null, timer = 0, last = '';
+    let observer = null, timer = 0, last = '', hoverOn = false, hot = '';
     const sendScan = () => {
+      timer = 0;
       const recs = readPage();
       const json = JSON.stringify(recs);
       if (!recs.length || json === last) return;
       last = json;
       GM_setValue(kIn(id), { ts: Date.now(), items: recs });
     };
+    const soon = () => { if (!timer) timer = setTimeout(sendScan, SCAN_MS); }; // throttle, not debounce: Amazon never stops mutating
+    const onHover = e => {
+      const card = e.target.closest && e.target.closest('[data-asin]');
+      const asin = card && /^[A-Z0-9]{10}$/.test(card.getAttribute('data-asin')) ? card.getAttribute('data-asin') : '';
+      if (asin !== hot) { hot = asin; GM_setValue(kHover(id), asin); }
+    };
     const apply = () => {
       const s = GM_getValue(kState(id), null);
-      const on = !!(s && s.open && s.running);
+      const open = !!(s && s.open), on = open && !!s.running;
       if (on && !observer) {
         last = '';
-        observer = new MutationObserver(() => { clearTimeout(timer); timer = setTimeout(sendScan, 600); });
+        observer = new MutationObserver(soon);
         observer.observe(document.documentElement, { childList: true, subtree: true });
+        addEventListener('scroll', soon, { passive: true });
         sendScan();
       } else if (!on && observer) {
-        observer.disconnect(); observer = null; clearTimeout(timer);
+        observer.disconnect(); observer = null; clearTimeout(timer); timer = 0;
+        removeEventListener('scroll', soon);
+      }
+      if (open !== hoverOn) {
+        hoverOn = open;
+        if (open) document.addEventListener('mouseover', onHover, { passive: true });
+        else { document.removeEventListener('mouseover', onHover); hot = ''; }
       }
     };
     GM_addValueChangeListener(kState(id), () => { if (document.readyState !== 'loading') apply(); });
@@ -269,7 +284,7 @@
       if (!k.startsWith('aup_s_')) continue;
       const id = k.slice(6), s = GM_getValue(k, null);
       if (id === keep || (s && now - s.ts < STALE_MS)) continue;
-      [kData(id), kState(id), kIn(id)].forEach(key => GM_deleteValue(key));
+      [kData(id), kState(id), kIn(id), kHover(id)].forEach(key => GM_deleteValue(key));
     }
   }
 
@@ -298,6 +313,11 @@
     .aup-x{background:none;color:#f38ba8;padding:0 4px}
     .aup-warn{color:#f9e2af}
     .aup-dim{color:#6c7086}
+    tr.aup-miss td,tr.aup-miss td a{color:#6c7086}
+    tr.aup-miss td{background:rgba(243,139,168,.07)}
+    tr.aup-miss td:nth-child(2){box-shadow:inset 3px 0 #f38ba8}
+    tr.aup-hot td{background:#45475a}
+    tr.aup-hot td:nth-child(2){box-shadow:inset 3px 0 #89b4fa}
     .aup-ver{color:#6c7086;font-size:11px;text-align:right;padding:2px 8px}
   `;
 
@@ -321,9 +341,14 @@
     const filterIn = el('input', { type: 'text', placeholder: 'Filter title: words to require, -word to exclude' });
     filterIn.value = ui.filter;
     filterIn.addEventListener('input', () => { ui.filter = filterIn.value; saveUi(); render(); });
+    const hideChk = el('input', { type: 'checkbox' });
+    hideChk.checked = ui.hideNonMatch;
+    hideChk.addEventListener('change', () => { ui.hideNonMatch = hideChk.checked; saveUi(); render(); });
     const onlyChk = el('input', { type: 'checkbox' });
     onlyChk.checked = ui.onlyPriced;
     onlyChk.addEventListener('change', () => { ui.onlyPriced = onlyChk.checked; saveUi(); render(); });
+    const rowOf = {};
+    let hot = '';
     const headCells = {};
     const tr = el('tr');
     for (const [key, label] of COLS) {
@@ -340,7 +365,11 @@
         el('button', { text: 'Clear', title: 'Forget all collected and removed listings for this tab', onclick: clearAll }),
         el('button', { class: 'aup-close', text: '✕', title: 'Close (data is kept until the Amazon tab is closed)', onclick: () => window.close() }),
       ]),
-      el('div', { class: 'aup-tools' }, [filterIn, el('label', {}, [onlyChk, document.createTextNode(' only with $/oz')])]),
+      el('div', { class: 'aup-tools' }, [
+        filterIn,
+        el('label', { title: 'Off: non-matching rows stay, dimmed with a red edge' }, [hideChk, document.createTextNode(' hide non-matches')]),
+        el('label', {}, [onlyChk, document.createTextNode(' only with $/oz')]),
+      ]),
       el('div', { class: 'aup-scroll' }, [el('table', {}, [el('thead', {}, [tr]), tbody])]),
       el('div', { class: 'aup-ver', text: 'v' + GM_info.script.version }),
     );
@@ -369,13 +398,20 @@
     }
 
     // Title filter: all plain words required, -words excluded.
-    function matchesFilter(it) {
+    function matchesText(it) {
       const t = it.title.toLowerCase();
       for (const w of ui.filter.toLowerCase().split(/\s+/).filter(Boolean)) {
         if (w[0] === '-' && w.length > 1) { if (t.includes(w.slice(1))) return false; }
         else if (!t.includes(w)) return false;
       }
-      return !ui.onlyPriced || it.perOz != null;
+      return true;
+    }
+
+    // Highlights the row of the listing hovered in the Amazon tab.
+    function applyHot() {
+      document.querySelectorAll('tr.aup-hot').forEach(r => r.classList.remove('aup-hot'));
+      const r = hot && rowOf[hot];
+      if (r && r.isConnected) { r.classList.add('aup-hot'); r.scrollIntoView({ block: 'nearest' }); }
     }
 
     const money = (v, d) => v == null ? '' : '$' + v.toFixed(d);
@@ -385,8 +421,10 @@
       runBtn.textContent = running ? '⏸ Pause' : '▶ Start';
       runBtn.className = 'aup-run ' + (running ? 'running' : 'paused');
       const all = Object.values(data.items);
-      const rows = all.filter(matchesFilter);
-      status.textContent = (running ? 'Collecting' : 'Paused') + ' · ' + rows.length + ' / ' + all.length;
+      const miss = new Set(all.filter(it => !matchesText(it)).map(it => it.asin));
+      const rows = all.filter(it => (!ui.onlyPriced || it.perOz != null) && !(ui.hideNonMatch && miss.has(it.asin)));
+      const matching = rows.filter(it => !miss.has(it.asin)).length;
+      status.textContent = (running ? 'Collecting' : 'Paused') + ' · ' + matching + ' / ' + all.length;
       document.title = 'Unit price — ' + (running ? 'collecting' : 'paused') + ' (' + all.length + ')';
       const k = ui.sortKey, dir = ui.sortDir;
       rows.sort((a, b) => {
@@ -404,7 +442,7 @@
           per.textContent = money(it.perOz, 3) + (it.kind === 'vol' ? ' fl' : '') + (it.warn ? ' ⚠' : '');
           per.title = (it.src === 'amazon' ? "Amazon's unit price" : 'From price ÷ size in title') + (it.warn ? '\n⚠ ' + it.warn : '');
         }
-        frag.appendChild(el('tr', {}, [
+        frag.appendChild(rowOf[it.asin] = el('tr', { class: miss.has(it.asin) ? 'aup-miss' : '' }, [
           el('td', {}, [el('button', { class: 'aup-x', text: '✕', title: 'Remove', onclick: () => removeItem(it.asin) })]),
           el('td', {}, [el('a', { href: 'https://www.amazon.com/dp/' + it.asin, target: '_blank', rel: 'noopener', text: it.title, title: it.title })]),
           el('td', { class: 'n', text: money(it.price, 2) }),
@@ -415,9 +453,11 @@
         ]));
       }
       tbody.replaceChildren(frag);
+      applyHot();
     }
 
     GM_addValueChangeListener(kIn(id), (k, o, v, remote) => { if (remote && v) merge(v.items); });
+    GM_addValueChangeListener(kHover(id), (k, o, v, remote) => { if (remote) { hot = v || ''; applyHot(); } });
     addEventListener('pagehide', () => {
       Object.assign(ui, { w: innerWidth, h: innerHeight, x: screenX, y: screenY });
       saveUi();
