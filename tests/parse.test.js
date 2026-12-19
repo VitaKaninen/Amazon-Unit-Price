@@ -73,7 +73,7 @@ check('amazon ignoring the pack -> title wins', near(f.perOz, 0.4998) && f.src =
 const { fullImg, parseGallery } = require('../Amazon-Unit-Price.user.js');
 check('fullImg strips size modifier', fullImg('https://m.media-amazon.com/images/I/71WWwuvrvgL._AC_UL960_QL65_.jpg') === 'https://m.media-amazon.com/images/I/71WWwuvrvgL.jpg');
 check('fullImg leaves plain URL', fullImg('https://m.media-amazon.com/images/I/71WWwuvrvgL.jpg') === 'https://m.media-amazon.com/images/I/71WWwuvrvgL.jpg');
-const g = parseGallery(require('fs').readFileSync(__dirname + '/dp/B0AAAAAAA1', 'utf8'));
+const g = parseGallery(require('fs').readFileSync(__dirname + '/dp/B0AAAAAAA1/index.html', 'utf8'));
 check('gallery: 3 pictures, hiRes preferred, null hiRes -> large, stops at array end',
   g.length === 3 && g[0].big === '/tests/img/1.svg' && g[1].big === '/tests/img/2.svg' && !JSON.stringify(g).includes('WRONG'), g);
 check('gallery: none on a page without colorImages', parseGallery('<html>captcha</html>').length === 0);

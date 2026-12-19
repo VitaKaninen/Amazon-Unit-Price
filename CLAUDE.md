@@ -10,7 +10,7 @@ for that tab.
 Tests: `node tests/parse.test.js` → `DONE 0 failed` (parsing). Window + tab: serve this folder (`.claude/launch.json`
 "aup-tests"), open `/tests/mock.html` (the tab; its "menu" button calls the menu command) and, in a second tab,
 `/tests/mock.html#aup-window=<sessionStorage.aup_id of the first>` (the window). `AUP_TEST_DP_URL` points the
-picture fetch at `tests/dp/` (only B0AAAAAAA1 has a gallery; the rest 404 → fallback path). The built-in browser blocks popups
+picture fetch at `tests/dp/` (folders with `index.html`, so the server sends HTML for the frame; only B0AAAAAAA1 has a gallery; the rest 404 → fallback path). The built-in browser blocks popups
 from Claude's clicks, so the real `window.open` path is only testable by the user. The mock loads the script with a
 `?timestamp` because the pane caches it (a stale copy once made a test run the old version).
 Real page: `tests/amazon-sample.html` (user's saved "peanut butter" results, 2026-12-18; gitignored — it can hold
@@ -51,6 +51,9 @@ page before committing). Serve the folder, open it, then in the page: fetch the 
   `'colorImages': { 'initial': A.$.parseJSON('[{"hiRes":…,"large":…},…]')}` — the parseJSON wrapper broke v0.8.0
   (one picture only). A later `colorImages":{"<variant name>":[…]}` copy exists; the first match is the right one.
   `tests/dp/B0AAAAAAA1` mocks this shape; a missing block falls back to the search picture with a note.
+  "📄 Full listing" (v0.10.0) swaps the pane to the product page in an iframe, `sandbox` without top-navigation so
+  any frame-busting script can't navigate the window away; the mode persists as `ui.paneMode`. `@noframes` keeps
+  the script out of that frame. Unverified on live Amazon: whether it allows framing (same origin, so likely).
   The product-page fetch is one per click, user-initiated, so it is not wired to us-log.
 - Other tabs' keys are deleted when their state is >3 days old (checked on open); there is no tab-close event.
 

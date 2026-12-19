@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Amazon Unit Price
 // @namespace   https://github.com/VitaKaninen
-// @version     0.9.0
+// @version     0.10.0
 // @author      VitaKaninen
 // @description Pick "Show pricing window" from the userscript menu on Amazon: a popup table of search results with price per ounce; start/pause collecting, filter, sort, remove.
 // @match       https://www.amazon.com/*
@@ -240,7 +240,7 @@
   const BLINK_MS = 2400;
   const STALE_MS = 3 * 864e5;
   const SCAN_MS = 700;
-  const UI_DEFAULT = { sortKey: 'perOz', sortDir: 1, filter: '', filterHistory: [], hideNonMatch: true, onlyPriced: false, w: 720, h: 480, x: null, y: null };
+  const UI_DEFAULT = { sortKey: 'perOz', sortDir: 1, filter: '', filterHistory: [], hideNonMatch: true, onlyPriced: false, paneMode: 'pics', w: 720, h: 480, x: null, y: null };
   const HIST_MAX = 25;
   const loadUi = () => Object.assign({}, UI_DEFAULT, GM_getValue(K_UI, {}));
   const COLS = [
@@ -409,6 +409,9 @@
     .aup-big{max-width:100%;max-height:100%;object-fit:contain;background:#fff;border-radius:4px}
     .aup-nav{position:absolute;top:50%;transform:translateY(-50%);font-size:22px;padding:10px 12px;background:#45475acc}
     .aup-prev{left:6px}.aup-next{right:6px}
+    .aup-frame{flex:1;min-height:0;width:100%;border:0;background:#fff;display:none}
+    .aup-page .aup-frame{display:block}
+    .aup-page .aup-stage,.aup-page .aup-strip,.aup-page .aup-picinfo{display:none!important}
     .aup-strip{display:flex;gap:6px;padding:6px 8px;overflow-x:auto;background:#181825}
     .aup-strip img{height:48px;width:48px;object-fit:contain;background:#fff;border-radius:3px;cursor:pointer;opacity:.6;border:2px solid transparent}
     .aup-strip img.on{opacity:1;border-color:#89b4fa}
@@ -475,8 +478,8 @@
     document.addEventListener('keydown', e => {
       if (view) {
         if (e.key === 'Escape') closePics();
-        else if (e.key === 'ArrowLeft') view.set(view.i - 1);
-        else if (e.key === 'ArrowRight') view.set(view.i + 1);
+        else if (e.key === 'ArrowLeft' && view.m !== 'page') view.set(view.i - 1);
+        else if (e.key === 'ArrowRight' && view.m !== 'page') view.set(view.i + 1);
         else return;
         e.preventDefault();
       } else if (e.key === 'Escape' && menu) toggleMenu(false);
@@ -499,19 +502,21 @@
     function showPics(it) {
       closePics();
       const big = el('img', { class: 'aup-big', alt: it.title });
-      const count = el('span', { class: 'aup-dim' });
-      const note = el('span', { class: 'aup-dim' });
+      const count = el('span', { class: 'aup-dim aup-picinfo' });
+      const note = el('span', { class: 'aup-dim aup-picinfo' });
       const strip = el('div', { class: 'aup-strip' });
       const prev = el('button', { class: 'aup-nav aup-prev', text: '‹', title: 'Previous (←)', onclick: () => v.set(v.i - 1) });
       const next = el('button', { class: 'aup-nav aup-next', text: '›', title: 'Next (→)', onclick: () => v.set(v.i + 1) });
       const stage = el('div', { class: 'aup-stage' }, [prev, big, next]);
+      const frame = el('iframe', { class: 'aup-frame', sandbox: 'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox' });
+      const modeBtn = el('button', { onclick: () => v.mode(v.m === 'page' ? 'pics' : 'page') });
       const box = el('div', { class: 'aup-view' }, [
         el('div', { class: 'aup-vhead' }, [
           el('a', { href: 'https://www.amazon.com/dp/' + it.asin, target: '_blank', rel: 'noopener', text: it.title, title: it.title }),
-          note, count,
+          note, count, modeBtn,
           el('button', { class: 'aup-close', text: '✕', title: 'Close (Esc)', onclick: () => closePics() }),
         ]),
-        stage, strip,
+        stage, strip, frame,
       ]);
       stage.addEventListener('click', e => { if (e.target === stage) closePics(); });
       const v = view = { asin: it.asin, i: 0, pics: [], box };
@@ -534,19 +539,33 @@
         prev.style.display = next.style.display = pics.length > 1 ? '' : 'none';
         v.set(0);
       };
+      let fetched = false;
+      // Pictures view or the whole product page in a sandboxed frame (no top navigation); remembered in ui.paneMode.
+      v.mode = m => {
+        v.m = ui.paneMode = m; saveUi();
+        const page = m === 'page';
+        modeBtn.textContent = page ? '🖼 Pictures' : '📄 Full listing';
+        modeBtn.title = page ? 'Show only the pictures (← →)' : 'Load the whole product page here';
+        box.classList.toggle('aup-page', page);
+        if (page && !frame.src) frame.src = DP_URL + it.asin;
+        if (!page && !fetched) { fetched = true; fetchPics(); }
+      };
+      const fetchPics = () => {
+        note.textContent = 'loading pictures…';
+        loadGallery(it.asin).then(pics => {
+          if (view !== v) return;
+          if (pics.length) { note.textContent = ''; v.load(pics); }
+          else note.textContent = it.img ? 'only the search picture (product page had no gallery)' : 'no pictures found';
+        }, e => {
+          if (view !== v) return;
+          note.textContent = (it.img ? 'only the search picture' : 'no pictures') + ' (product page: ' + e.message + ')';
+        });
+      };
       v.load(it.img ? [{ big: fullImg(it.img), small: it.img }] : []);
-      note.textContent = 'loading pictures…';
       document.body.insertBefore(box, document.querySelector('.aup-ver'));
+      v.mode(ui.paneMode === 'page' ? 'page' : 'pics');
       markShown();
       if (rowOf[it.asin]) rowOf[it.asin].scrollIntoView({ block: 'nearest' });
-      loadGallery(it.asin).then(pics => {
-        if (view !== v) return;
-        if (pics.length) { note.textContent = ''; v.load(pics); }
-        else note.textContent = it.img ? 'only the search picture (product page had no gallery)' : 'no pictures found';
-      }, e => {
-        if (view !== v) return;
-        note.textContent = (it.img ? 'only the search picture' : 'no pictures') + ' (product page: ' + e.message + ')';
-      });
     }
 
     function closePics() {
