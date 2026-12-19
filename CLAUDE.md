@@ -66,8 +66,11 @@ page before committing). Serve the folder, open it, then in the page: fetch the 
   `?isDimensionSlotsAjax=1&vs=1&asinList=<ASIN>&asin=…&productTypeDefinition=<ptd>&productGroupId=<pgid>&parentAsin=…`
   `&deviceType=web&showFancyPrice=false&twisterFlavor=twisterPlusDesktopConfigurator` (+ `X-Requested-With:
   XMLHttpRequest`) → ~1.2 KB JSON `{"ASIN":…,"Value":{"content":{"twisterSlotJson":{"isAvailable":true,"price":36.67}}}}`.
-  `ptd`/`pgid`/`parentAsin` are in the page. Unknown: whether `asinList` takes several ASINs in one call (the
-  capture had one). The full switch is `/gp/twister/ajaxv2` (367 KB, `&&&`-separated chunks) — not needed.
+  `ptd`/`pgid`/`parentAsin` are in the page. `asinList` batches (user's console, 2026-12-19): 2 and 5 per call → all
+  priced; 17 in one call → none, so chunk by 5. Parse per `"ASIN"` segment (split on `(?="ASIN"\s*:)`) — a lazy
+  regex across segments can hand a slot-less ASIN the next one's price. No price ⇔ `isAvailable:false` (the 3
+  blanks); `isAvailable` can be absent on a priced, buyable option. Blocker extensions don't matter (same-origin).
+  The full switch is `/gp/twister/ajaxv2` (367 KB, `&&&`-separated chunks) — not needed.
 - Other tabs' keys are deleted when their state is >3 days old (checked on open); there is no tab-close event.
 
 ## Rules that prevent regressions
