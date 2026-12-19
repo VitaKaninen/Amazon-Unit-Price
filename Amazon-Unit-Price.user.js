@@ -1,15 +1,19 @@
 // ==UserScript==
 // @name        Amazon Unit Price
 // @namespace   https://github.com/VitaKaninen
-// @version     0.1.0
+// @version     0.2.0
 // @author      VitaKaninen
-// @description Collects Amazon search results as you browse into a floating table with price per ounce; filter, sort, remove.
+// @description Pick "Show pricing window" from the userscript menu on Amazon: a popup table of search results with price per ounce; start/pause collecting, filter, sort, remove.
 // @match       https://www.amazon.com/*
-// @run-at      document-idle
+// @run-at      document-start
+// @noframes
 // @inject-into content
 // @grant       GM_setValue
 // @grant       GM_getValue
+// @grant       GM_deleteValue
+// @grant       GM_listValues
 // @grant       GM_addValueChangeListener
+// @grant       GM_registerMenuCommand
 // @grant       GM_addStyle
 // @grant       GM_info
 // ==/UserScript==
@@ -122,72 +126,14 @@
     return;
   }
 
-  // ---- storage
-  const K_ITEMS = 'aup_items', K_REMOVED = 'aup_removed', K_UI = 'aup_ui';
-  const UI_DEFAULT = { sortKey: 'perOz', sortDir: 1, collapsed: false, filter: '', onlyPriced: false, x: null, y: null };
-  let items = GM_getValue(K_ITEMS, {});
-  let removed = GM_getValue(K_REMOVED, {});
-  let ui = Object.assign({}, UI_DEFAULT, GM_getValue(K_UI, {}));
-  const saveUi = () => GM_setValue(K_UI, ui);
-
-  // ---- page reading
-  // Innermost element per ASIN that holds a heading (Amazon nests data-asin wrappers).
-  function findCards() {
-    const out = [];
-    document.querySelectorAll('[data-asin]').forEach(el => {
-      const asin = el.getAttribute('data-asin');
-      if (!/^[A-Z0-9]{10}$/.test(asin)) return;
-      if (el.querySelector('[data-asin="' + asin + '"]')) return;
-      if (!el.querySelector('h2')) return;
-      out.push([asin, el]);
-    });
-    return out;
-  }
-
-  // Longest heading text in a card, else the image alt.
-  function cardTitle(el) {
-    let best = '';
-    el.querySelectorAll('h2').forEach(h => {
-      const s = (h.getAttribute('aria-label') || h.textContent || '').replace(/\s+/g, ' ').trim();
-      if (s.length > best.length) best = s;
-    });
-    if (!best) { const img = el.querySelector('img[alt]'); if (img) best = img.alt.trim(); }
-    return best.replace(/^Sponsored Ad\s*[-–]\s*/i, '');
-  }
-
-  // Main price of a card, skipping struck-through and unit prices.
-  function cardPrice(el) {
-    for (const p of el.querySelectorAll('.a-price')) {
-      if (p.closest('.a-text-price') || p.getAttribute('data-a-strike') === 'true') continue;
-      const off = p.querySelector('.a-offscreen');
-      const s = off ? off.textContent : p.textContent;
-      if (parsePrice(s) != null) return s;
-    }
-    return '';
-  }
-
-  // Reads every result on the page into storage.
-  function scan() {
-    const cards = findCards();
-    if (!cards.length) return;
-    const page = +(new URLSearchParams(location.search).get('page') || 1);
-    let changed = false;
-    for (const [asin, el] of cards) {
-      if (removed[asin]) continue;
-      const title = cardTitle(el);
-      if (!title) continue;
-      const rec = buildItem(asin, title, cardPrice(el), el.textContent.replace(/\s+/g, ' '), page);
-      const old = items[asin];
-      rec.seen = old ? old.seen : Date.now();
-      if (!old || JSON.stringify(old) !== JSON.stringify(rec)) { items[asin] = rec; changed = true; }
-    }
-    if (changed) GM_setValue(K_ITEMS, items);
-    ensurePanel();
-    if (changed) render();
-  }
-
-  // ---- panel
-  let panel, tbody, countEl, filterIn, onlyChk, headCells = {};
+  // ---- shared
+  const WINDOW_URL = typeof AUP_TEST_WINDOW_URL !== 'undefined' ? AUP_TEST_WINDOW_URL : 'https://www.amazon.com/aup-pricing-window';
+  const HASH = '#aup-window=';
+  const K_UI = 'aup_ui';
+  const kData = id => 'aup_d_' + id, kState = id => 'aup_s_' + id, kIn = id => 'aup_in_' + id;
+  const STALE_MS = 3 * 864e5;
+  const UI_DEFAULT = { sortKey: 'perOz', sortDir: 1, filter: '', onlyPriced: false, w: 720, h: 480, x: null, y: null };
+  const loadUi = () => Object.assign({}, UI_DEFAULT, GM_getValue(K_UI, {}));
   const COLS = [
     ['x', ''], ['title', 'Item'], ['price', 'Price'], ['sizeOz', 'Size'],
     ['perOz', '$/oz'], ['amzUnit', 'Amazon unit'], ['page', 'Pg'],
@@ -205,48 +151,181 @@
     return n;
   };
 
-  // Builds the floating panel once.
-  function ensurePanel() {
-    if (panel) return;
-    GM_addStyle(`
-      #aup-panel{position:fixed;z-index:2147483000;right:16px;bottom:16px;width:640px;max-width:95vw;
-        background:#1e1e2e;color:#cdd6f4;font:12px/1.35 system-ui,sans-serif;border:1px solid #45475a;
-        border-radius:8px;box-shadow:0 6px 24px rgba(0,0,0,.45);display:flex;flex-direction:column;
-        resize:both;overflow:hidden;height:420px;min-width:320px;min-height:36px}
-      #aup-panel.aup-collapsed{height:auto!important;resize:none}
-      #aup-panel.aup-collapsed .aup-body{display:none}
-      #aup-panel .aup-head{display:flex;align-items:center;gap:8px;padding:6px 8px;background:#313244;cursor:move;user-select:none}
-      #aup-panel .aup-head b{flex:1}
-      #aup-panel button{background:#45475a;color:#cdd6f4;border:0;border-radius:4px;padding:2px 8px;cursor:pointer;font:inherit}
-      #aup-panel button:hover{background:#585b70}
-      #aup-panel .aup-body{display:flex;flex-direction:column;flex:1;min-height:0}
-      #aup-panel .aup-tools{display:flex;gap:8px;align-items:center;padding:6px 8px}
-      #aup-panel .aup-tools input[type=text]{flex:1;background:#313244;color:#cdd6f4;border:1px solid #45475a;border-radius:4px;padding:3px 6px;font:inherit}
-      #aup-panel input[type=checkbox]{accent-color:#89b4fa}
-      #aup-panel .aup-scroll{flex:1;overflow:auto;min-height:0}
-      #aup-panel table{border-collapse:collapse;width:100%}
-      #aup-panel th{position:sticky;top:0;background:#313244;text-align:left;padding:4px 6px;cursor:pointer;white-space:nowrap}
-      #aup-panel td{padding:3px 6px;border-top:1px solid #313244;vertical-align:top}
-      #aup-panel td.n{text-align:right;white-space:nowrap}
-      #aup-panel td a{color:#cdd6f4;text-decoration:none}
-      #aup-panel td a:hover{color:#89b4fa;text-decoration:underline}
-      #aup-panel .aup-x{background:none;color:#f38ba8;padding:0 4px}
-      #aup-panel .aup-warn{color:#f9e2af}
-      #aup-panel .aup-dim{color:#6c7086}
-      #aup-panel .aup-ver{color:#6c7086;font-size:11px;text-align:right;padding:2px 8px}
-    `);
-    countEl = el('span', { class: 'aup-dim' });
-    const head = el('div', { class: 'aup-head' }, [
-      el('b', { text: 'Unit price' }), countEl,
-      el('button', { text: 'Clear', title: 'Forget all collected and removed listings', onclick: clearAll }),
-      el('button', { text: '–', title: 'Collapse / expand', onclick: toggleCollapse }),
-    ]);
-    filterIn = el('input', { type: 'text', placeholder: 'Filter title: words to require, -word to exclude' });
+  // ---- tab side: page reading
+  // Innermost element per ASIN that holds a heading (Amazon nests data-asin wrappers).
+  function findCards() {
+    const out = [];
+    document.querySelectorAll('[data-asin]').forEach(card => {
+      const asin = card.getAttribute('data-asin');
+      if (!/^[A-Z0-9]{10}$/.test(asin)) return;
+      if (card.querySelector('[data-asin="' + asin + '"]')) return;
+      if (!card.querySelector('h2')) return;
+      out.push([asin, card]);
+    });
+    return out;
+  }
+
+  // Longest heading text in a card, else the image alt.
+  function cardTitle(card) {
+    let best = '';
+    card.querySelectorAll('h2').forEach(h => {
+      const s = (h.getAttribute('aria-label') || h.textContent || '').replace(/\s+/g, ' ').trim();
+      if (s.length > best.length) best = s;
+    });
+    if (!best) { const img = card.querySelector('img[alt]'); if (img) best = img.alt.trim(); }
+    return best.replace(/^Sponsored Ad\s*[-–]\s*/i, '');
+  }
+
+  // Main price of a card, skipping struck-through and unit prices.
+  function cardPrice(card) {
+    for (const p of card.querySelectorAll('.a-price')) {
+      if (p.closest('.a-text-price') || p.getAttribute('data-a-strike') === 'true') continue;
+      const off = p.querySelector('.a-offscreen');
+      const s = off ? off.textContent : p.textContent;
+      if (parsePrice(s) != null) return s;
+    }
+    return '';
+  }
+
+  // Records for every result currently on the page.
+  function readPage() {
+    const page = +(new URLSearchParams(location.search).get('page') || 1);
+    const out = [];
+    for (const [asin, card] of findCards()) {
+      const title = cardTitle(card);
+      if (title) out.push(buildItem(asin, title, cardPrice(card), card.textContent.replace(/\s+/g, ' '), page));
+    }
+    return out;
+  }
+
+  // Tab id in sessionStorage: survives navigation, dies with the tab.
+  function tabId() {
+    let id = sessionStorage.getItem('aup_id');
+    if (!id) { id = Math.random().toString(36).slice(2, 10) + Date.now().toString(36); sessionStorage.setItem('aup_id', id); }
+    return id;
+  }
+
+  // Normal Amazon tab: dormant until the window is open and running, then sends each page's results.
+  function runTab() {
+    const id = tabId();
+    GM_registerMenuCommand('Show pricing window', () => openWindow(id));
+    let observer = null, timer = 0, last = '';
+    const sendScan = () => {
+      const recs = readPage();
+      const json = JSON.stringify(recs);
+      if (!recs.length || json === last) return;
+      last = json;
+      GM_setValue(kIn(id), { ts: Date.now(), items: recs });
+    };
+    const apply = () => {
+      const s = GM_getValue(kState(id), null);
+      const on = !!(s && s.open && s.running);
+      if (on && !observer) {
+        last = '';
+        observer = new MutationObserver(() => { clearTimeout(timer); timer = setTimeout(sendScan, 600); });
+        observer.observe(document.documentElement, { childList: true, subtree: true });
+        sendScan();
+      } else if (!on && observer) {
+        observer.disconnect(); observer = null; clearTimeout(timer);
+      }
+    };
+    GM_addValueChangeListener(kState(id), () => { if (document.readyState !== 'loading') apply(); });
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', apply, { once: true });
+    else apply();
+  }
+
+  // Opens (or focuses) this tab's pricing window; falls back to an on-page button if the popup is blocked.
+  function openWindow(id) {
+    gcStale(id);
+    const ui = loadUi();
+    const feat = 'popup,width=' + ui.w + ',height=' + ui.h + (ui.x != null ? ',left=' + ui.x + ',top=' + ui.y : '');
+    let w = null;
+    try { w = window.open('', 'aup-' + id, feat); } catch (e) { w = null; }
+    if (!w) return offerButton(id);
+    let fresh;
+    try { fresh = w.location.href === 'about:blank'; } catch (e) { fresh = false; }
+    if (fresh) w.location.replace(WINDOW_URL + HASH + id);
+    w.focus();
+  }
+
+  // On-page button that opens the window from a real click.
+  function offerButton(id) {
+    const old = document.getElementById('aup-offer');
+    if (old) old.remove();
+    const b = el('button', { id: 'aup-offer', text: 'Open pricing window', title: 'The browser blocked the popup from the menu; click to open it' });
+    Object.assign(b.style, {
+      position: 'fixed', zIndex: '2147483000', right: '16px', bottom: '16px', padding: '8px 14px',
+      background: '#1e1e2e', color: '#cdd6f4', border: '1px solid #89b4fa', borderRadius: '6px',
+      font: '13px system-ui, sans-serif', cursor: 'pointer',
+    });
+    b.addEventListener('click', () => { b.remove(); openWindow(id); });
+    document.body.appendChild(b);
+    setTimeout(() => b.remove(), 15000);
+  }
+
+  // Deletes data of other tabs untouched for STALE_MS (closed tabs leave their keys behind).
+  function gcStale(keep) {
+    const now = Date.now();
+    for (const k of GM_listValues()) {
+      if (!k.startsWith('aup_s_')) continue;
+      const id = k.slice(6), s = GM_getValue(k, null);
+      if (id === keep || (s && now - s.ts < STALE_MS)) continue;
+      [kData(id), kState(id), kIn(id)].forEach(key => GM_deleteValue(key));
+    }
+  }
+
+  // ---- window side
+  const CSS = `
+    html,body{margin:0;height:100%;background:#1e1e2e;color:#cdd6f4;font:12px/1.35 system-ui,sans-serif}
+    body{display:flex;flex-direction:column}
+    .aup-head{display:flex;align-items:center;gap:8px;padding:6px 8px;background:#313244}
+    .aup-status{flex:1}
+    button{background:#45475a;color:#cdd6f4;border:0;border-radius:4px;padding:3px 10px;cursor:pointer;font:inherit}
+    button:hover{background:#585b70}
+    .aup-run{min-width:72px;font-weight:600}
+    .aup-run.paused{background:#a6e3a1;color:#1e1e2e}
+    .aup-run.running{background:#f9e2af;color:#1e1e2e}
+    .aup-close{background:none;color:#f38ba8;font-size:15px;padding:0 6px}
+    .aup-tools{display:flex;gap:8px;align-items:center;padding:6px 8px}
+    .aup-tools input[type=text]{flex:1;background:#313244;color:#cdd6f4;border:1px solid #45475a;border-radius:4px;padding:3px 6px;font:inherit}
+    input[type=checkbox]{accent-color:#89b4fa}
+    .aup-scroll{flex:1;overflow:auto;min-height:0}
+    table{border-collapse:collapse;width:100%}
+    th{position:sticky;top:0;background:#313244;text-align:left;padding:4px 6px;cursor:pointer;white-space:nowrap}
+    td{padding:3px 6px;border-top:1px solid #313244;vertical-align:top}
+    td.n{text-align:right;white-space:nowrap}
+    td a{color:#cdd6f4;text-decoration:none}
+    td a:hover{color:#89b4fa;text-decoration:underline}
+    .aup-x{background:none;color:#f38ba8;padding:0 4px}
+    .aup-warn{color:#f9e2af}
+    .aup-dim{color:#6c7086}
+    .aup-ver{color:#6c7086;font-size:11px;text-align:right;padding:2px 8px}
+  `;
+
+  // Pricing window: replaces the placeholder page with the table; merges what the tab sends while running.
+  function runWindow(id) {
+    window.stop();
+    let ui = loadUi();
+    const data = GM_getValue(kData(id), null) || { items: {}, removed: {} };
+    let running = false;
+    const saveUi = () => GM_setValue(K_UI, ui);
+    const saveData = () => GM_setValue(kData(id), data);
+    const setState = open => GM_setValue(kState(id), { open, running: open && running, ts: Date.now() });
+
+    let root = document.documentElement;
+    if (!root) { root = document.createElement('html'); document.appendChild(root); }
+    root.replaceChildren(document.createElement('head'), document.createElement('body'));
+    GM_addStyle(CSS);
+
+    const runBtn = el('button', { class: 'aup-run', onclick: () => { running = !running; setState(true); render(); } });
+    const status = el('span', { class: 'aup-status' });
+    const filterIn = el('input', { type: 'text', placeholder: 'Filter title: words to require, -word to exclude' });
     filterIn.value = ui.filter;
     filterIn.addEventListener('input', () => { ui.filter = filterIn.value; saveUi(); render(); });
-    onlyChk = el('input', { type: 'checkbox' });
+    const onlyChk = el('input', { type: 'checkbox' });
     onlyChk.checked = ui.onlyPriced;
     onlyChk.addEventListener('change', () => { ui.onlyPriced = onlyChk.checked; saveUi(); render(); });
+    const headCells = {};
     const tr = el('tr');
     for (const [key, label] of COLS) {
       const th = el('th', { text: label });
@@ -255,118 +334,102 @@
       });
       headCells[key] = th; tr.appendChild(th);
     }
-    tbody = el('tbody');
-    panel = el('div', { id: 'aup-panel' }, [
-      head,
-      el('div', { class: 'aup-body' }, [
-        el('div', { class: 'aup-tools' }, [filterIn, el('label', {}, [onlyChk, document.createTextNode(' only with $/oz')])]),
-        el('div', { class: 'aup-scroll' }, [el('table', {}, [el('thead', {}, [tr]), tbody])]),
-        el('div', { class: 'aup-ver', text: 'v' + GM_info.script.version }),
+    const tbody = el('tbody');
+    document.body.append(
+      el('div', { class: 'aup-head' }, [
+        runBtn, status,
+        el('button', { text: 'Clear', title: 'Forget all collected and removed listings for this tab', onclick: clearAll }),
+        el('button', { class: 'aup-close', text: '✕', title: 'Close (data is kept until the Amazon tab is closed)', onclick: () => window.close() }),
       ]),
-    ]);
-    if (ui.collapsed) panel.classList.add('aup-collapsed');
-    if (ui.x != null) placeAt(ui.x, ui.y);
-    makeDraggable(head);
-    document.body.appendChild(panel);
-  }
+      el('div', { class: 'aup-tools' }, [filterIn, el('label', {}, [onlyChk, document.createTextNode(' only with $/oz')])]),
+      el('div', { class: 'aup-scroll' }, [el('table', {}, [el('thead', {}, [tr]), tbody])]),
+      el('div', { class: 'aup-ver', text: 'v' + GM_info.script.version }),
+    );
 
-  // Moves the panel to a top-left position, kept on screen.
-  function placeAt(x, y) {
-    x = Math.max(0, Math.min(x, innerWidth - 80));
-    y = Math.max(0, Math.min(y, innerHeight - 30));
-    Object.assign(panel.style, { left: x + 'px', top: y + 'px', right: 'auto', bottom: 'auto' });
-  }
+    function merge(recs) {
+      if (!running) return;
+      let changed = false;
+      for (const rec of recs || []) {
+        if (data.removed[rec.asin]) continue;
+        const old = data.items[rec.asin];
+        rec.seen = old ? old.seen : Date.now();
+        if (!old || JSON.stringify(old) !== JSON.stringify(rec)) { data.items[rec.asin] = rec; changed = true; }
+      }
+      if (changed) { saveData(); render(); }
+    }
 
-  // Drag the panel by its header; remembers the spot.
-  function makeDraggable(handle) {
-    handle.addEventListener('mousedown', e => {
-      if (e.button !== 0 || e.target.closest('button')) return;
-      const r = panel.getBoundingClientRect(), dx = e.clientX - r.left, dy = e.clientY - r.top;
-      const move = ev => placeAt(ev.clientX - dx, ev.clientY - dy);
-      const up = () => {
-        removeEventListener('mousemove', move); removeEventListener('mouseup', up);
-        const p = panel.getBoundingClientRect(); ui.x = p.left; ui.y = p.top; saveUi();
-      };
-      addEventListener('mousemove', move); addEventListener('mouseup', up);
-      e.preventDefault();
+    function clearAll() {
+      if (!confirm('Forget all collected listings (and the ones you removed) for this tab?')) return;
+      data.items = {}; data.removed = {};
+      saveData(); render();
+    }
+
+    function removeItem(asin) {
+      data.removed[asin] = 1; delete data.items[asin];
+      saveData(); render();
+    }
+
+    // Title filter: all plain words required, -words excluded.
+    function matchesFilter(it) {
+      const t = it.title.toLowerCase();
+      for (const w of ui.filter.toLowerCase().split(/\s+/).filter(Boolean)) {
+        if (w[0] === '-' && w.length > 1) { if (t.includes(w.slice(1))) return false; }
+        else if (!t.includes(w)) return false;
+      }
+      return !ui.onlyPriced || it.perOz != null;
+    }
+
+    const money = (v, d) => v == null ? '' : '$' + v.toFixed(d);
+
+    // Redraws header state and table rows.
+    function render() {
+      runBtn.textContent = running ? '⏸ Pause' : '▶ Start';
+      runBtn.className = 'aup-run ' + (running ? 'running' : 'paused');
+      const all = Object.values(data.items);
+      const rows = all.filter(matchesFilter);
+      status.textContent = (running ? 'Collecting' : 'Paused') + ' · ' + rows.length + ' / ' + all.length;
+      document.title = 'Unit price — ' + (running ? 'collecting' : 'paused') + ' (' + all.length + ')';
+      const k = ui.sortKey, dir = ui.sortDir;
+      rows.sort((a, b) => {
+        const va = a[k], vb = b[k];
+        const ea = va == null || va === '', eb = vb == null || vb === '';
+        if (ea || eb) return ea === eb ? 0 : ea ? 1 : -1;
+        return (typeof va === 'string' ? va.localeCompare(vb) : va - vb) * dir;
+      });
+      for (const [key, label] of COLS)
+        if (key !== 'x') headCells[key].textContent = label + (key === k ? (dir > 0 ? ' ▲' : ' ▼') : '');
+      const frag = document.createDocumentFragment();
+      for (const it of rows) {
+        const per = el('td', { class: 'n' + (it.warn ? ' aup-warn' : '') });
+        if (it.perOz != null) {
+          per.textContent = money(it.perOz, 3) + (it.kind === 'vol' ? ' fl' : '') + (it.warn ? ' ⚠' : '');
+          per.title = (it.src === 'amazon' ? "Amazon's unit price" : 'From price ÷ size in title') + (it.warn ? '\n⚠ ' + it.warn : '');
+        }
+        frag.appendChild(el('tr', {}, [
+          el('td', {}, [el('button', { class: 'aup-x', text: '✕', title: 'Remove', onclick: () => removeItem(it.asin) })]),
+          el('td', {}, [el('a', { href: 'https://www.amazon.com/dp/' + it.asin, target: '_blank', rel: 'noopener', text: it.title, title: it.title })]),
+          el('td', { class: 'n', text: money(it.price, 2) }),
+          el('td', { class: 'n', text: it.size }),
+          per,
+          el('td', { class: 'n aup-dim', text: it.amzUnit }),
+          el('td', { class: 'n aup-dim', text: String(it.page || '') }),
+        ]));
+      }
+      tbody.replaceChildren(frag);
+    }
+
+    GM_addValueChangeListener(kIn(id), (k, o, v, remote) => { if (remote && v) merge(v.items); });
+    addEventListener('pagehide', () => {
+      Object.assign(ui, { w: innerWidth, h: innerHeight, x: screenX, y: screenY });
+      saveUi();
+      running = false;
+      setState(false);
     });
-  }
-
-  function toggleCollapse() {
-    ui.collapsed = !ui.collapsed; saveUi();
-    panel.classList.toggle('aup-collapsed', ui.collapsed);
-  }
-
-  function clearAll() {
-    if (!confirm('Forget all collected listings (and the ones you removed)?')) return;
-    items = {}; removed = {};
-    GM_setValue(K_ITEMS, items); GM_setValue(K_REMOVED, removed);
-    scan(); render();
-  }
-
-  function removeItem(asin) {
-    removed[asin] = 1; delete items[asin];
-    GM_setValue(K_REMOVED, removed); GM_setValue(K_ITEMS, items);
+    setState(true);
     render();
   }
 
-  // Title filter: all plain words required, -words excluded.
-  function matchesFilter(it) {
-    const t = it.title.toLowerCase();
-    for (const w of ui.filter.toLowerCase().split(/\s+/).filter(Boolean)) {
-      if (w[0] === '-' && w.length > 1) { if (t.includes(w.slice(1))) return false; }
-      else if (!t.includes(w)) return false;
-    }
-    return !ui.onlyPriced || it.perOz != null;
-  }
-
-  const money = (v, d) => v == null ? '' : '$' + v.toFixed(d);
-
-  // Redraws the table rows from storage.
-  function render() {
-    if (!panel) return;
-    const all = Object.values(items);
-    const rows = all.filter(matchesFilter);
-    const k = ui.sortKey, dir = ui.sortDir;
-    rows.sort((a, b) => {
-      const va = a[k], vb = b[k];
-      const ea = va == null || va === '', eb = vb == null || vb === '';
-      if (ea || eb) return ea === eb ? 0 : ea ? 1 : -1;
-      return (typeof va === 'string' ? va.localeCompare(vb) : va - vb) * dir;
-    });
-    for (const [key, label] of COLS)
-      if (key !== 'x') headCells[key].textContent = label + (key === k ? (dir > 0 ? ' ▲' : ' ▼') : '');
-    countEl.textContent = rows.length + ' / ' + all.length;
-    const frag = document.createDocumentFragment();
-    for (const it of rows) {
-      const per = el('td', { class: 'n' + (it.warn ? ' aup-warn' : '') });
-      if (it.perOz != null) {
-        per.textContent = money(it.perOz, 3) + (it.kind === 'vol' ? ' fl' : '');
-        per.title = (it.src === 'amazon' ? "Amazon's unit price" : 'From price ÷ size in title') + (it.warn ? '\n⚠ ' + it.warn : '');
-        if (it.warn) per.textContent += ' ⚠';
-      }
-      frag.appendChild(el('tr', {}, [
-        el('td', {}, [el('button', { class: 'aup-x', text: '✕', title: 'Remove', onclick: () => removeItem(it.asin) })]),
-        el('td', {}, [el('a', { href: 'https://www.amazon.com/dp/' + it.asin, target: '_blank', rel: 'noopener', text: it.title, title: it.title })]),
-        el('td', { class: 'n', text: money(it.price, 2) }),
-        el('td', { class: 'n', text: it.size }),
-        per,
-        el('td', { class: 'n aup-dim', text: it.amzUnit }),
-        el('td', { class: 'n aup-dim', text: String(it.page || '') }),
-      ]));
-    }
-    tbody.replaceChildren(frag);
-  }
-
   // ---- boot
-  GM_addValueChangeListener(K_ITEMS, (n, o, v, remote) => { if (remote) { items = v || {}; render(); } });
-  GM_addValueChangeListener(K_REMOVED, (n, o, v, remote) => { if (remote) removed = v || {}; });
-  let timer = 0;
-  new MutationObserver(recs => {
-    if (panel && recs.every(r => panel.contains(r.target))) return;
-    clearTimeout(timer); timer = setTimeout(scan, 600);
-  })
-    .observe(document.body, { childList: true, subtree: true });
-  scan();
-  if (panel) render();
+  if (location.hash.startsWith(HASH)) runWindow(location.hash.slice(HASH.length));
+  else runTab();
 })();

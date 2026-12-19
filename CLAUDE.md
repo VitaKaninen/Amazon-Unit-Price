@@ -1,22 +1,40 @@
 # Amazon-Unit-Price
 
-Userscript (LibreWolf + Violentmonkey): on amazon.com, every search result seen is stored (keyed by ASIN) and shown
-in a floating table: title, price, size, $/oz, Amazon's own unit text, results page. User's goal: find the cheapest
-product per ounce across ~10 result pages. Title filter (words required, `-word` excluded), sortable columns, ✕ removes
-a listing for good (until Clear).
+Userscript (LibreWolf + Violentmonkey) on amazon.com. User's goal: find the cheapest product per ounce across ~10
+search-result pages. Dormant until the menu item "Show pricing window" opens a popup window (a real window, so it
+can sit outside the browser and resize natively). The window starts **paused**; Start/Pause controls collecting.
+Table: title, price, size, $/oz, Amazon's unit text, results page. Title filter (words required, `-word` excluded),
+sortable columns, ✕ removes a listing for good (until Clear). Closing the window stops collecting; data is kept
+for that tab.
 
-Tests: `node tests/parse.test.js` → `DONE 0 failed` (parsing). Panel: serve this folder (`.claude/launch.json`
-"aup-tests", copy it into the session's cwd `.claude/` if the session starts elsewhere), open `/tests/mock.html`.
-The mock's markup is an assumed shape of Amazon results, not verified against the live site.
+Tests: `node tests/parse.test.js` → `DONE 0 failed` (parsing). Window + tab: serve this folder (`.claude/launch.json`
+"aup-tests"), open `/tests/mock.html` (the tab; its "menu" button calls the menu command) and, in a second tab,
+`/tests/mock.html#aup-window=<sessionStorage.aup_id of the first>` (the window). The built-in browser blocks popups
+from Claude's clicks, so the real `window.open` path is only testable by the user. The mock's markup is an assumed
+shape of Amazon results, not verified against the live site.
+
+## Design
+- Tab id = `sessionStorage.aup_id` (survives navigation, dies with the tab; a duplicated tab shares it).
+- GM keys per tab id: `aup_s_<id>` state `{open, running, ts}` (written only by the window), `aup_in_<id>` the
+  current page's records (written only by the tab, only while open && running), `aup_d_<id>` `{items, removed}`
+  (written only by the window, which merges `aup_in` changes). One writer per key — keep it that way.
+- Window = `https://www.amazon.com/aup-pricing-window#aup-window=<id>`, an Amazon 404 page; the script runs there at
+  document-start, `window.stop()`s it and replaces the document. Same origin, so the script itself runs in the
+  window — an about:blank popup driven by the tab would die when the tab navigates.
+- `openWindow` uses `window.open('', name)`: about:blank back = new window → load the URL; else just focus.
+  Popup blocked (menu clicks may not count as a user gesture) → 15 s on-page "Open pricing window" button.
+- Window opens paused every time; `pagehide` writes `open:false` and saves size/position to `aup_ui`.
+- Other tabs' keys are deleted when their state is >3 days old (checked on open); there is no tab-close event.
 
 ## Rules that prevent regressions
 - Recognition is attribute/text based (`data-asin`, `.a-price .a-offscreen`, "($x/Unit)" text), not learned.
-  Departs from the folder's learn-the-structure rule; v0.1.0 shipped that way pending the user's call.
+  Departs from the folder's learn-the-structure rule pending the user's call.
 - $/oz prefers Amazon's unit price when its unit converts to oz/fl oz; else price ÷ title size. Both present and
-  >20 % apart → ⚠ on the cell (Amazon's unit prices are sometimes wrong, title sizes often ambiguous).
+  >20 % apart → ⚠ on the cell.
 - Weight oz and fluid oz are kept apart (`kind`), shown as "fl"; they still sort together.
-- `mg` is skipped as a size (it is a dose, not package weight). "Count"/"ct" is never a pack multiplier (ambiguous).
-- The script exports its parse functions when `module` exists and returns before touching the DOM — keep that
-  guard above the storage section or the node test breaks.
-- MutationObserver ignores mutations inside the panel, or every render triggers a rescan.
+- `mg` is skipped as a size (a dose). "Count"/"ct" is never a pack multiplier (ambiguous).
+- The parse functions are exported when `module` exists and the script returns before touching the DOM — keep
+  that guard above the shared section or the node test breaks.
+- Every `const` used by `runTab`/`runWindow` sits above the boot lines at the bottom (TDZ).
+- `AUP_TEST_WINDOW_URL` is a test hook (page global set by the mock); invisible in Violentmonkey's sandbox.
 - Live amazon.com was never available to Claude (Claude in Chrome blocks the site) — selectors are untested there.

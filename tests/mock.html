@@ -1,14 +1,29 @@
 <!doctype html>
 <meta charset="utf-8">
 <title>Mock search results</title>
-<!-- Mock of Amazon search-result markup (assumed shape, not copied from the live site) + GM_* stubs. -->
+<!-- Mock of Amazon search-result markup (assumed shape, not copied from the live site) + GM_* stubs shared across windows via localStorage. -->
 <script>
-  const store = JSON.parse(localStorage.getItem('gm') || '{}');
-  window.GM_getValue = (k, d) => k in store ? store[k] : d;
-  window.GM_setValue = (k, v) => { store[k] = v; localStorage.setItem('gm', JSON.stringify(store)); };
-  window.GM_addValueChangeListener = () => {};
+  const KEY = 'gm';
+  const read = () => JSON.parse(localStorage.getItem(KEY) || '{}');
+  let prev = read();
+  const write = s => { localStorage.setItem(KEY, JSON.stringify(s)); prev = s; };
+  window.GM_getValue = (k, d) => { const s = read(); return k in s ? s[k] : d; };
+  window.GM_setValue = (k, v) => { const s = read(); s[k] = v; write(s); };
+  window.GM_deleteValue = k => { const s = read(); delete s[k]; write(s); };
+  window.GM_listValues = () => Object.keys(read());
+  const listeners = {};
+  window.GM_addValueChangeListener = (k, f) => (listeners[k] = listeners[k] || []).push(f);
+  addEventListener('storage', e => {
+    if (e.key !== KEY) return;
+    const now = read();
+    for (const k in listeners) if (JSON.stringify(prev[k]) !== JSON.stringify(now[k])) listeners[k].forEach(f => f(k, prev[k], now[k], true));
+    prev = now;
+  });
+  window.__menu = {};
+  window.GM_registerMenuCommand = (name, fn) => { window.__menu[name] = fn; };
   window.GM_addStyle = css => { const s = document.createElement('style'); s.textContent = css; document.head.appendChild(s); };
   window.GM_info = { script: { version: 'test' } };
+  window.AUP_TEST_WINDOW_URL = location.origin + location.pathname;
 </script>
 <body>
 <div class="s-main-slot">
@@ -32,12 +47,16 @@
   </div></div>
   <div data-asin=""><h2>Results header</h2></div>
 </div>
+<button id="open" onclick="__menu['Show pricing window']()">menu: Show pricing window</button>
 <button id="more" onclick="addCard()">simulate next page (ajax)</button>
 <script>
   function addCard() {
     const d = document.createElement('div');
     d.setAttribute('data-asin', 'B0AAAAAAA5');
-    d.innerHTML = '<h2><span>Espresso Beans 2 lb</span></h2><span class="a-price"><span class="a-offscreen">$19.20</span></span>';
+    const h = document.createElement('h2'); h.textContent = 'Espresso Beans 2 lb';
+    const p = document.createElement('span'); p.className = 'a-price';
+    const o = document.createElement('span'); o.className = 'a-offscreen'; o.textContent = '$19.20';
+    p.appendChild(o); d.append(h, p);
     document.querySelector('.s-main-slot').appendChild(d);
   }
 </script>
