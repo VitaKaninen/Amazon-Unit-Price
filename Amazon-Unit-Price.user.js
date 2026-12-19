@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Amazon Unit Price
 // @namespace   https://github.com/VitaKaninen
-// @version     0.10.0
+// @version     0.11.0
 // @author      VitaKaninen
 // @description Pick "Show pricing window" from the userscript menu on Amazon: a popup table of search results with price per ounce; start/pause collecting, filter, sort, remove.
 // @match       https://www.amazon.com/*
@@ -381,7 +381,7 @@
     .aup-menu .aup-empty{color:#6c7086;cursor:default}
     .aup-tools input[type=text]{flex:1;background:#313244;color:#cdd6f4;border:1px solid #45475a;border-radius:4px;padding:3px 6px;font:inherit}
     input[type=checkbox]{accent-color:#89b4fa}
-    .aup-scroll{flex:1;overflow:auto;min-height:0}
+    .aup-scroll{flex:1;overflow:auto;min-height:0;scroll-padding-top:30px}
     table{border-collapse:collapse;width:100%}
     th{position:sticky;top:0;background:#313244;text-align:left;padding:4px 6px;cursor:pointer;white-space:nowrap}
     td{padding:3px 6px;border-top:1px solid #313244;vertical-align:top}
