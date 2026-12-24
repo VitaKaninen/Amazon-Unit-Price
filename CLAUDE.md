@@ -42,6 +42,11 @@ page before committing). Serve the folder, open it, then in the page: fetch the 
 - Filter: "hide non-matches" on = drop them; off = keep them dimmed with a red edge (`aup-miss`). "only with $/oz"
   always hides. Closing the window clears the filter (user, v0.7.0) after saving it to `aup_ui.filterHistory`
   (most recent first, `HIST_MAX`); also saved on the input's `change` (Enter/blur). ▾ lists them; ✕ forgets one.
+- Ranges (user, v0.14.0): "Size / price ▾" = double-ended sliders for weight, volume, price; one lb-gal / kg-L switch
+  moves each limit to the nearest stop. `ui.ranges` holds values in oz / fl oz / $, not positions. A weight listing is
+  checked only against Weight, a fluid one only against Volume. Unknown size or price passes ("only with $/oz" drops
+  those). No size in the title → price ÷ Amazon's unit price. Out of range = a filter miss, so "hide non-matches"
+  applies. Unlike the title filter they persist when the window closes; the button is blue while any is set.
 - Window opens paused every time; `pagehide` writes `open:false` and saves size/position to `aup_ui`.
 - 🖼 (user, v0.8.0): opens the picture pane and asks the tab to jump. Tab: card on this page → scroll + outline,
   answers found; else answers not found → the window blinks that row's Pg cell; no answer in `GO_WAIT_MS` → blink.

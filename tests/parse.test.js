@@ -96,5 +96,29 @@ check('option record: size from label, page and parent kept', near(ob.perOz, 24 
 const flav = buildOption({ asin: 'B0FLAVOR01', label: 'Cherry' }, { price: 10, avail: true }, { asin: 'B0P', title: 'Gummies 2 lb bag', page: 1 });
 check('option record: flavor-only label takes the listing size', near(flav.perOz, 10 / 32), flav);
 
+// range filters
+const { RANGES, rangePos, rangeVals, rangeText, inRanges } = require('../Amazon-Unit-Price.user.js');
+const mk = (title, price, unit) => buildItem('B0RANGE001', title, price, unit || '', 1);
+const R = { wt: [16, 160], vol: [16, 128], price: [null, 50] };
+for (const [title, price, want, unit] of [
+  ['Honey 55 Gallon Drum', '$40', false], ['Milk 1 Gallon', '$5', true], ['Water 500 ml', '$2', true],
+  ['Rice 25 lb', '$20', false], ['Rice 10 lb', '$50', true], ['Rice 10 lb', '$50.01', false],
+  ['Tea sample 0.5 oz', '$1', false], ['Flour 453 g', '$3', true], ['Oil 4 fl oz', '$3', false],
+  ['Coffee Mug', '$9', true], ['Coffee Mug', '$90', false], ['Rice 5 lb', '', true], ['Rice 25 lb', '', false],
+  ['Nut butter tub', '$40', false, '($0.10/Ounce)'], ['Oats 1 lb (Pack of 12)', '$20', false],
+]) check('range: ' + title + ' ' + price, inRanges(mk(title, price, unit), R) === want, want);
+check('no ranges: everything passes', inRanges(mk('Honey 55 Gallon Drum', '$4000'), {}));
+for (const r of RANGES) for (const u of ['imp', 'met']) {
+  const l = r[u];
+  check('stops ascend ' + r.key + u, l.every((s, i) => !i || s.v > l[i - 1].v));
+  for (let a = 0; a <= l.length; a++) for (let b = a + 1; b <= l.length + 1; b++) {
+    const p = rangePos(l, rangeVals(l, [a, b]));
+    check('positions round-trip ' + r.key + u, p[0] === a && p[1] === b, [a, b, p]);
+  }
+}
+const W = RANGES[0];
+check('range text', rangeText(W.imp, rangePos(W.imp, [16, 160])) === '1 lb – 10 lb' && rangeText(W.met, rangePos(W.met, [16, 160])) === '500 g – 5 kg'
+  && rangeText(W.imp, rangePos(W.imp, [null, null])) === 'any', rangeText(W.met, rangePos(W.met, [16, 160])));
+
 console.log('DONE', failed, 'failed');
 process.exitCode = failed ? 1 : 0;

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Amazon Unit Price
 // @namespace   https://github.com/VitaKaninen
-// @version     0.13.0
+// @version     0.14.0
 // @author      VitaKaninen
 // @description Pick "Show pricing window" from the userscript menu on Amazon: a popup table of search results with price per ounce; start/pause collecting, filter, sort, remove.
 // @match       https://www.amazon.com/*
@@ -269,8 +269,54 @@
     return rec;
   }
 
+  // ---- range filters: slider stops per unit system, v in oz / fl oz / dollars
+  const stops = (unit, k, list) => list.map(n => ({ v: n * k, t: n + ' ' + unit }));
+  const PRICE_STOPS = [1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 35, 40, 45, 50, 60, 75, 100, 150, 200, 300, 500].map(n => ({ v: n, t: '$' + n }));
+  const RANGES = [
+    { key: 'wt', name: 'Weight',
+      imp: [...stops('oz', 1, [1, 2, 4, 6, 8, 12]), ...stops('lb', 16, [1, 1.5, 2, 3, 4, 5, 6, 8, 10, 15, 20, 25, 35, 50, 100])],
+      met: [...stops('g', 0.035274, [25, 50, 100, 150, 250, 350, 500, 750]), ...stops('kg', 35.274, [1, 1.5, 2, 3, 4, 5, 7.5, 10, 15, 25, 50])] },
+    { key: 'vol', name: 'Volume',
+      imp: [...stops('fl oz', 1, [1, 2, 4, 6, 8, 12, 16, 24]), ...stops('qt', 32, [1, 2, 3]), ...stops('gal', 128, [1, 1.5, 2, 3, 4, 5, 10, 20, 30, 55])],
+      met: [...stops('ml', 0.033814, [25, 50, 100, 150, 250, 350, 500, 750]), ...stops('L', 33.814, [1, 1.5, 2, 3, 4, 5, 7.5, 10, 20, 40, 100, 200])] },
+    { key: 'price', name: 'Price', imp: PRICE_STOPS, met: PRICE_STOPS },
+  ];
+  const SIZE_SLACK = 0.01; // 16.9 fl oz = 500 ml, 453 g = 1 lb
+
+  // [min, max] values -> slider positions: 0 = no minimum, list.length + 1 = no maximum, else the nearest stop.
+  function rangePos(list, [min, max]) {
+    const near = v => 1 + list.reduce((b, s, i) => Math.abs(Math.log(s.v / v)) < Math.abs(Math.log(list[b].v / v)) ? i : b, 0);
+    const hi = max == null ? list.length + 1 : near(max);
+    return [min == null ? 0 : Math.min(near(min), hi - 1), hi];
+  }
+
+  // Slider positions -> [min, max] values, null = no limit.
+  function rangeVals(list, [lo, hi]) {
+    return [lo > 0 ? list[lo - 1].v : null, hi <= list.length ? list[hi - 1].v : null];
+  }
+
+  // Slider positions in words.
+  function rangeText(list, [lo, hi]) {
+    const a = lo > 0 && list[lo - 1].t, b = hi <= list.length && list[hi - 1].t;
+    return a && b ? a + ' – ' + b : a ? a + ' or more' : b ? 'up to ' + b : 'any';
+  }
+
+  // Total size of a record: {oz, kind}; from price ÷ Amazon's unit price when the title has none; null if unknown.
+  function itemSize(it) {
+    const oz = it.sizeOz != null ? it.sizeOz : it.price != null && it.perOz ? it.price / it.perOz : null;
+    const kind = it.kind || (parseSize(it.title) || {}).kind;
+    return oz != null && kind ? { oz, kind } : null;
+  }
+
+  // Whether a record is inside the ranges; an unknown price or size passes.
+  function inRanges(it, ranges) {
+    const ok = (v, r, slack) => !r || ((r[0] == null || v >= r[0] * (1 - slack)) && (r[1] == null || v <= r[1] * (1 + slack)));
+    const s = itemSize(it);
+    return (it.price == null || ok(it.price, ranges.price, 0)) && (!s || ok(s.oz, ranges[s.kind], SIZE_SLACK));
+  }
+
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { parseSize, parseUnitPrice, parsePrice, buildItem, findCards, readPage, fullImg, parseGallery, parseOptions, parseSlots, buildOption };
+    module.exports = { RANGES, rangePos, rangeVals, rangeText, itemSize, inRanges, parseSize, parseUnitPrice, parsePrice, buildItem, findCards, readPage, fullImg, parseGallery, parseOptions, parseSlots, buildOption };
     return;
   }
 
@@ -290,7 +336,7 @@
   const BLINK_MS = 2400;
   const STALE_MS = 3 * 864e5;
   const SCAN_MS = 700;
-  const UI_DEFAULT = { sortKey: 'perOz', sortDir: 1, filter: '', filterHistory: [], hideNonMatch: true, onlyPriced: false, paneMode: 'pics', optMode: 'list', w: 720, h: 480, x: null, y: null };
+  const UI_DEFAULT = { sortKey: 'perOz', sortDir: 1, filter: '', filterHistory: [], hideNonMatch: true, onlyPriced: false, paneMode: 'pics', optMode: 'list', units: 'imp', ranges: {}, w: 720, h: 480, x: null, y: null };
   const HIST_MAX = 25;
   const loadUi = () => Object.assign({}, UI_DEFAULT, GM_getValue(K_UI, {}));
   const COLS = [
@@ -431,6 +477,28 @@
     .aup-menu .aup-empty{color:#6c7086;cursor:default}
     .aup-tools input[type=text]{flex:1;background:#313244;color:#cdd6f4;border:1px solid #45475a;border-radius:4px;padding:3px 6px;font:inherit}
     input[type=checkbox]{accent-color:#89b4fa}
+    .aup-tools label,.aup-tools>button{white-space:nowrap}
+    .aup-tools>button.on{background:#89b4fa;color:#1e1e2e}
+    .aup-ranges{position:absolute;top:100%;right:8px;width:360px;max-width:calc(100vw - 40px);box-sizing:border-box;padding:10px 12px;z-index:5;
+      background:#313244;border:1px solid #45475a;border-radius:4px;box-shadow:0 4px 14px rgba(0,0,0,.4)}
+    .aup-rtop,.aup-rlabel{display:flex;align-items:center;gap:6px}
+    .aup-rtop{margin-bottom:10px}
+    .aup-rtop .aup-gap,.aup-rlabel b{flex:1}
+    .aup-rtop .on{background:#89b4fa;color:#1e1e2e}
+    .aup-rlabel .aup-x{visibility:hidden}
+    .aup-rlabel.on .aup-x{visibility:visible}
+    .aup-rlabel.on span{color:#89b4fa}
+    .aup-slide{position:relative;height:22px;margin-bottom:8px}
+    .aup-track,.aup-fill{position:absolute;top:9px;height:4px;border-radius:2px}
+    .aup-track{left:7px;right:7px;background:#45475a}
+    .aup-fill{top:0;background:#6c7086}
+    .aup-rlabel.on+.aup-slide .aup-fill{background:#89b4fa}
+    .aup-slide input{position:absolute;inset:0;width:100%;height:22px;margin:0;background:none;pointer-events:none;-webkit-appearance:none;appearance:none}
+    .aup-slide input::-webkit-slider-runnable-track{background:none}
+    .aup-slide input::-moz-range-track{background:none}
+    .aup-slide input::-webkit-slider-thumb{-webkit-appearance:none;pointer-events:auto;width:14px;height:14px;border:0;border-radius:50%;background:#cdd6f4;cursor:pointer}
+    .aup-slide input::-moz-range-thumb{pointer-events:auto;width:14px;height:14px;border:0;border-radius:50%;background:#cdd6f4;cursor:pointer}
+    .aup-slide input:focus-visible{outline:1px solid #89b4fa}
     .aup-scroll{flex:1;overflow:auto;min-height:0;scroll-padding-top:30px}
     table{border-collapse:collapse;width:100%}
     th{position:sticky;top:0;background:#313244;text-align:left;padding:4px 6px;cursor:pointer;white-space:nowrap}
@@ -536,9 +604,12 @@
     }
     document.addEventListener('mousedown', e => {
       if (menu && !menu.contains(e.target) && e.target !== histBtn) toggleMenu(false);
+      if (rangeBox && !rangeBox.contains(e.target) && e.target !== rangeBtn) toggleRanges(false);
     });
     document.addEventListener('keydown', e => {
-      if (view) {
+      if (e.target.type === 'range' && e.key.startsWith('Arrow')) return;
+      if (e.key === 'Escape' && rangeBox) toggleRanges(false);
+      else if (view) {
         if (e.key === 'Escape') closePics();
         else if (e.key === 'ArrowLeft' && view.m === 'pics') view.set(view.i - 1);
         else if (e.key === 'ArrowRight' && view.m === 'pics') view.set(view.i + 1);
@@ -546,6 +617,85 @@
         e.preventDefault();
       } else if (e.key === 'Escape' && menu) toggleMenu(false);
     });
+
+    // ---- size/price ranges
+    const rangeBtn = el('button', { text: 'Size / price ▾', onclick: () => toggleRanges() });
+    let rangeBox = null, rangeNote = null;
+    const rangeOf = key => ui.ranges[key] || [null, null];
+    const rangeOn = key => rangeOf(key).some(v => v != null);
+    function setRange(key, vals) {
+      ui.ranges = Object.assign({}, ui.ranges, { [key]: vals });
+      saveUi(); render();
+    }
+
+    // Moves the ranges to the nearest stops of the other unit system.
+    function setUnits(u) {
+      ui.units = u;
+      const next = {};
+      for (const r of RANGES) next[r.key] = rangeVals(r[u], rangePos(r[u], rangeOf(r.key)));
+      ui.ranges = next;
+      saveUi(); render(); toggleRanges(true);
+    }
+
+    // One labelled double-ended slider.
+    function rangeRow(r) {
+      const list = r[ui.units], end = list.length + 1;
+      const text = el('span');
+      const fill = el('div', { class: 'aup-fill' });
+      const thumb = side => el('input', { type: 'range', min: 0, max: end, step: 1, 'aria-label': r.name + ' ' + side });
+      const lo = thumb('minimum'), hi = thumb('maximum');
+      const label = el('div', { class: 'aup-rlabel' }, [
+        el('b', { text: r.name }), text,
+        el('button', { class: 'aup-x', text: '✕', title: 'Any ' + r.name.toLowerCase(), onclick: () => { setRange(r.key, [null, null]); sync(); } }),
+      ]);
+      const sync = () => {
+        const pos = rangePos(list, rangeOf(r.key)), words = rangeText(list, pos);
+        lo.value = pos[0]; hi.value = pos[1];
+        lo.setAttribute('aria-valuetext', pos[0] ? list[pos[0] - 1].t : 'no minimum');
+        hi.setAttribute('aria-valuetext', pos[1] < end ? list[pos[1] - 1].t : 'no maximum');
+        fill.style.left = pos[0] / end * 100 + '%'; fill.style.right = (1 - pos[1] / end) * 100 + '%';
+        text.textContent = words;
+        label.classList.toggle('on', rangeOn(r.key));
+      };
+      const move = isLo => {
+        const a = isLo ? Math.min(+lo.value, +hi.value - 1) : +lo.value;
+        const b = isLo ? +hi.value : Math.max(+hi.value, +lo.value + 1);
+        setRange(r.key, rangeVals(list, [a, b])); sync();
+      };
+      lo.addEventListener('input', () => move(true));
+      hi.addEventListener('input', () => move(false));
+      sync();
+      return el('div', {}, [label, el('div', { class: 'aup-slide' }, [el('div', { class: 'aup-track' }, [fill]), lo, hi])]);
+    }
+
+    // Opens/closes (or rebuilds) the ranges drop-down.
+    function toggleRanges(force) {
+      const open = force !== undefined ? force : !rangeBox;
+      if (rangeBox) { rangeBox.remove(); rangeBox = rangeNote = null; }
+      if (!open) return;
+      const unit = (u, t) => el('button', { class: ui.units === u ? 'on' : '', text: t, onclick: () => setUnits(u) });
+      rangeNote = el('div', { class: 'aup-dim' });
+      rangeBox = el('div', { class: 'aup-ranges' }, [
+        el('div', { class: 'aup-rtop' }, [
+          unit('imp', 'lb / gal'), unit('met', 'kg / L'), el('span', { class: 'aup-gap' }),
+          el('button', { text: 'Reset', title: 'Any weight, volume and price', onclick: () => { ui.ranges = {}; saveUi(); render(); toggleRanges(true); } }),
+        ]),
+        ...RANGES.map(rangeRow), rangeNote,
+      ]);
+      rangeBtn.parentElement.appendChild(rangeBox);
+      showRangeState();
+    }
+
+    // Button highlight + tooltip, and the count line in the drop-down.
+    function showRangeState() {
+      const on = RANGES.filter(r => rangeOn(r.key));
+      rangeBtn.className = on.length ? 'on' : '';
+      rangeBtn.title = on.length ? on.map(r => r.name + ': ' + rangeText(r[ui.units], rangePos(r[ui.units], rangeOf(r.key)))).join('\n') : 'Limit weight, volume and price';
+      if (!rangeNote) return;
+      const all = Object.values(data.items);
+      const out = all.filter(it => !inRanges(it, ui.ranges)).length, unknown = all.filter(it => !itemSize(it)).length;
+      rangeNote.textContent = out + ' of ' + all.length + ' out of range' + (unknown ? ' · ' + unknown + ' of unknown size (only price applies)' : '');
+    }
 
     // ---- picture viewer + jump to the listing in the tab
     const products = {}, slotCache = {};
@@ -834,7 +984,7 @@
         el('button', { class: 'aup-close', text: '✕', title: 'Close (data is kept until the Amazon tab is closed)', onclick: () => window.close() }),
       ]),
       el('div', { class: 'aup-tools' }, [
-        filterIn, histBtn,
+        filterIn, histBtn, rangeBtn,
         el('label', { title: 'Off: non-matching rows stay, dimmed with a red edge' }, [hideChk, document.createTextNode(' hide non-matches')]),
         el('label', {}, [onlyChk, document.createTextNode(' only with $/oz')]),
         modeSel,
@@ -916,7 +1066,7 @@
       runBtn.textContent = running ? '⏸ Pause' : '▶ Start';
       runBtn.className = 'aup-run ' + (running ? 'running' : 'paused');
       const all = Object.values(data.items);
-      const miss = new Set(all.filter(it => !matchesText(it)).map(it => it.asin));
+      const miss = new Set(all.filter(it => !matchesText(it) || !inRanges(it, ui.ranges)).map(it => it.asin));
       const rows = all.filter(it => (!ui.onlyPriced || it.perOz != null) && !(ui.hideNonMatch && miss.has(it.asin)));
       const matching = rows.filter(it => !miss.has(it.asin)).length;
       const qn = queue.length + (qBusy ? 1 : 0);
@@ -954,6 +1104,7 @@
         ]));
       }
       tbody.replaceChildren(frag);
+      showRangeState();
       applyHot();
       markShown();
       applyBlink();
