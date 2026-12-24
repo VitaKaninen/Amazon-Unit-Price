@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Amazon Unit Price
 // @namespace   https://github.com/VitaKaninen
-// @version     0.14.0
+// @version     0.15.0
 // @author      VitaKaninen
 // @description Pick "Show pricing window" from the userscript menu on Amazon: a popup table of search results with price per ounce; start/pause collecting, filter, sort, remove.
 // @match       https://www.amazon.com/*
@@ -340,7 +340,7 @@
   const HIST_MAX = 25;
   const loadUi = () => Object.assign({}, UI_DEFAULT, GM_getValue(K_UI, {}));
   const COLS = [
-    ['x', ''], ['pic', ''], ['title', 'Item'], ['price', 'Price'], ['sizeOz', 'Size'],
+    ['x', ''], ['pin', '📌'], ['pic', ''], ['title', 'Item'], ['price', 'Price'], ['sizeOz', 'Size'],
     ['perOz', '$/oz'], ['amzUnit', 'Amazon unit'], ['opts', 'Opt'], ['page', 'Pg'],
   ];
 
@@ -511,9 +511,13 @@
     .aup-dim{color:#6c7086}
     tr.aup-miss td,tr.aup-miss td a{color:#6c7086}
     tr.aup-miss td{background:rgba(243,139,168,.07)}
-    tr.aup-miss td:nth-child(3){box-shadow:inset 3px 0 #f38ba8}
+    tr.aup-miss td:nth-child(4){box-shadow:inset 3px 0 #f38ba8}
     tr.aup-hot td{background:#45475a}
-    tr.aup-hot td:nth-child(3){box-shadow:inset 3px 0 #89b4fa}
+    tr.aup-hot td:nth-child(4){box-shadow:inset 3px 0 #89b4fa}
+    .aup-pin{background:none;padding:0 4px;filter:grayscale(1);opacity:.35}
+    .aup-pin:hover{background:#45475a;opacity:.8}
+    .aup-pin.on{filter:none;opacity:1}
+    tr.aup-pinned td{background:rgba(249,226,175,.08)}
     .aup-pic{background:none;padding:0 4px;font-size:13px}
     .aup-pic:hover{background:#45475a}
     tr.aup-shown td{background:#313244}
@@ -553,6 +557,7 @@
     let ui = loadUi();
     const data = GM_getValue(kData(id), null) || { items: {}, removed: {} };
     data.opts = data.opts || {};
+    data.pinned = data.pinned || {};
     let running = false;
     const saveUi = () => GM_setValue(K_UI, ui);
     const saveData = () => GM_setValue(kData(id), data);
@@ -693,7 +698,7 @@
       rangeBtn.title = on.length ? on.map(r => r.name + ': ' + rangeText(r[ui.units], rangePos(r[ui.units], rangeOf(r.key)))).join('\n') : 'Limit weight, volume and price';
       if (!rangeNote) return;
       const all = Object.values(data.items);
-      const out = all.filter(it => !inRanges(it, ui.ranges)).length, unknown = all.filter(it => !itemSize(it)).length;
+      const out = all.filter(it => !data.pinned[it.asin] && !inRanges(it, ui.ranges)).length, unknown = all.filter(it => !itemSize(it)).length;
       rangeNote.textContent = out + ' of ' + all.length + ' out of range' + (unknown ? ' · ' + unknown + ' of unknown size (only price applies)' : '');
     }
 
@@ -980,7 +985,7 @@
     document.body.append(
       el('div', { class: 'aup-head' }, [
         runBtn, status,
-        el('button', { text: 'Clear', title: 'Forget all collected and removed listings for this tab', onclick: clearAll }),
+        el('button', { text: 'Clear', title: 'Forget all collected and removed listings for this tab; pinned ones stay', onclick: clearAll }),
         el('button', { class: 'aup-close', text: '✕', title: 'Close (data is kept until the Amazon tab is closed)', onclick: () => window.close() }),
       ]),
       el('div', { class: 'aup-tools' }, [
@@ -1006,13 +1011,23 @@
     }
 
     function clearAll() {
-      if (!confirm('Forget all collected listings (and the ones you removed) for this tab?')) return;
-      data.items = {}; data.removed = {}; data.opts = {};
+      const pins = Object.keys(data.items).filter(a => data.pinned[a]);
+      if (!confirm('Forget all collected listings (and the ones you removed) for this tab?' + (pins.length ? '\n' + pins.length + ' pinned will stay.' : ''))) return;
+      const keep = o => Object.fromEntries(pins.filter(a => a in o).map(a => [a, o[a]]));
+      data.items = keep(data.items); data.opts = keep(data.opts); data.pinned = keep(data.pinned); data.removed = {};
+      for (const a in products) if (!data.opts[a]) delete products[a];
+      for (const a in qState) if (!data.items[a] && qState[a] !== 'run' && qState[a] !== 'wait') delete qState[a];
+      saveData(); render();
+    }
+
+    // Pinned listings survive Clear and ignore the filters.
+    function togglePin(asin) {
+      if (data.pinned[asin]) delete data.pinned[asin]; else data.pinned[asin] = 1;
       saveData(); render();
     }
 
     function removeItem(asin) {
-      data.removed[asin] = 1; delete data.items[asin];
+      data.removed[asin] = 1; delete data.items[asin]; delete data.pinned[asin];
       saveData(); render();
     }
 
@@ -1066,16 +1081,18 @@
       runBtn.textContent = running ? '⏸ Pause' : '▶ Start';
       runBtn.className = 'aup-run ' + (running ? 'running' : 'paused');
       const all = Object.values(data.items);
-      const miss = new Set(all.filter(it => !matchesText(it) || !inRanges(it, ui.ranges)).map(it => it.asin));
-      const rows = all.filter(it => (!ui.onlyPriced || it.perOz != null) && !(ui.hideNonMatch && miss.has(it.asin)));
+      const miss = new Set(all.filter(it => !data.pinned[it.asin] && (!matchesText(it) || !inRanges(it, ui.ranges))).map(it => it.asin));
+      const rows = all.filter(it => (!ui.onlyPriced || it.perOz != null || data.pinned[it.asin]) && !(ui.hideNonMatch && miss.has(it.asin)));
       const matching = rows.filter(it => !miss.has(it.asin)).length;
+      const pinN = all.filter(it => data.pinned[it.asin]).length;
       const qn = queue.length + (qBusy ? 1 : 0);
-      status.textContent = (running ? 'Collecting' : 'Paused') + ' · ' + matching + ' / ' + all.length + (qn ? ' · options: ' + qn + ' to go' : '');
+      status.textContent = (running ? 'Collecting' : 'Paused') + ' · ' + matching + ' / ' + all.length + (pinN ? ' · ' + pinN + ' pinned' : '') + (qn ? ' · options: ' + qn + ' to go' : '');
       document.title = 'Unit price — ' + (running ? 'collecting' : 'paused') + ' (' + all.length + ')';
       const k = ui.sortKey, dir = ui.sortDir;
-      const val = (it, key) => key === 'opts' ? (it.of ? null : (otherOpts(it.asin) || { length: null }).length) : it[key];
+      const val = (it, key) => key === 'pin' ? (data.pinned[it.asin] ? 0 : 1) : key === 'opts' ? (it.of ? null : (otherOpts(it.asin) || { length: null }).length) : it[key];
       rows.sort((a, b) => {
         const va = val(a, k), vb = val(b, k);
+        if (k === 'pin' && va === vb) return (a.perOz ?? 1e9) - (b.perOz ?? 1e9);
         const ea = va == null || va === '', eb = vb == null || vb === '';
         if (ea || eb) return ea === eb ? 0 : ea ? 1 : -1;
         return (typeof va === 'string' ? va.localeCompare(vb) : va - vb) * dir;
@@ -1089,8 +1106,10 @@
           per.textContent = money(it.perOz, 3) + (it.kind === 'vol' ? ' fl' : '') + (it.warn ? ' ⚠' : '');
           per.title = (it.src === 'amazon' ? "Amazon's unit price" : 'From price ÷ size in title') + (it.warn ? '\n⚠ ' + it.warn : '');
         }
-        frag.appendChild(rowOf[it.asin] = el('tr', { class: miss.has(it.asin) ? 'aup-miss' : '' }, [
+        frag.appendChild(rowOf[it.asin] = el('tr', { class: miss.has(it.asin) ? 'aup-miss' : data.pinned[it.asin] ? 'aup-pinned' : '' }, [
           el('td', {}, [el('button', { class: 'aup-x', text: '✕', title: 'Remove', onclick: () => removeItem(it.asin) })]),
+          el('td', {}, [el('button', { class: 'aup-pin' + (data.pinned[it.asin] ? ' on' : ''), text: '📌',
+            title: data.pinned[it.asin] ? 'Unpin' : 'Pin: stays after Clear and is never hidden by filters', onclick: () => togglePin(it.asin) })]),
           el('td', {}, [el('button', { class: 'aup-pic', text: '🖼', title: 'Show pictures; jump to it in the Amazon tab (page number blinks if it is on another page)', onclick: () => { showPics(it); jumpTo(it.of || it.asin, it.asin); } })]),
           el('td', {}, [el('a', { href: 'https://www.amazon.com/dp/' + it.asin, target: '_blank', rel: 'noopener', text: it.title, title: it.title })]),
           el('td', { class: 'n', text: money(it.price, 2) }),

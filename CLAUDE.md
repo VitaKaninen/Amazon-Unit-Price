@@ -3,7 +3,7 @@
 Userscript (LibreWolf + Violentmonkey) on amazon.com. User's goal: find the cheapest product per ounce across ~10
 search-result pages. Dormant until the menu item "Show pricing window" opens a popup window (a real window, so it
 can sit outside the browser and resize natively). The window starts **paused**; Start/Pause controls collecting.
-Table: ✕, 🖼, title, price, size, $/oz, Amazon's unit text, Opt (other options), results page. Title filter (words required, `-word` excluded),
+Table: ✕, 📌, 🖼, title, price, size, $/oz, Amazon's unit text, Opt (other options), results page. Title filter (words required, `-word` excluded),
 sortable columns, ✕ removes a listing for good (until Clear). Closing the window stops collecting; data is kept
 for that tab.
 
@@ -47,6 +47,10 @@ page before committing). Serve the folder, open it, then in the page: fetch the 
   checked only against Weight, a fluid one only against Volume. Unknown size or price passes ("only with $/oz" drops
   those). No size in the title → price ÷ Amazon's unit price. Out of range = a filter miss, so "hide non-matches"
   applies. Unlike the title filter they persist when the window closes; the button is blue while any is set.
+- Pins (user, v0.15.0): `data.pinned[asin]`, kept outside the record because `merge` replaces records. Clear keeps pinned
+  listings and their options; ✕ removes even a pinned one. Pins ignore every filter and sort in place, so new listings
+  rank against them; clicking the 📌 header puts them on top, by $/oz. Clear must also drop cleared ASINs from
+  `products`, or a listing collected again never refills `data.opts` and its `?` hangs on `…`.
 - Window opens paused every time; `pagehide` writes `open:false` and saves size/position to `aup_ui`.
 - 🖼 (user, v0.8.0): opens the picture pane and asks the tab to jump. Tab: card on this page → scroll + outline,
   answers found; else answers not found → the window blinks that row's Pg cell; no answer in `GO_WAIT_MS` → blink.
